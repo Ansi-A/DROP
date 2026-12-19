@@ -1,9 +1,15 @@
 package dev.drop.desktop
 
+import dev.drop.app.transfer.ResumeStore
+import dev.drop.app.transfer.SafeFileNaming
 import dev.drop.app.transfer.TransferResult
 import dev.drop.protocol.ChunkHasher
+import dev.drop.protocol.DropFrame
+import dev.drop.protocol.ProtocolConstants
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -86,5 +92,57 @@ class DesktopEngineTest {
         } finally {
             controller.stopReceiving()
         }
+    }
+
+    @Test
+    fun `safe file naming blocks traversal, NUL bytes, Windows reserved names, and silent overwrites`(@TempDir tempDir: File) {
+        assertEquals("evil.apk", SafeFileNaming.sanitizeFileName("../../evil.apk"))
+        assertEquals("evil.apk", SafeFileNaming.sanitizeFileName("..\\..\\evil.apk"))
+        assertEquals("_CON.txt", SafeFileNaming.sanitizeFileName("CON.txt"))
+        assertEquals("_nul", SafeFileNaming.sanitizeFileName("nul"))
+        assertFalse(SafeFileNaming.sanitizeFileName("bad\u0000name.apk").contains('\u0000'))
+        assertFalse(SafeFileNaming.sanitizeFileName(".hidden").startsWith('.'))
+
+        val existing = File(tempDir, "app.apk").apply { writeText("original") }
+        val nonOverwrite = SafeFileNaming.resolveTargetFile(tempDir, "app.apk", allowOverwrite = false)
+        assertEquals("app (1).apk", nonOverwrite.name)
+        assertEquals("original", existing.readText())
+
+        val resumeTarget = SafeFileNaming.resolveTargetFile(tempDir, "app.apk", allowOverwrite = true)
+        assertEquals("app.apk", resumeTarget.name)
+    }
+
+    @Test
+    fun `manifest rejects empty file list, duplicate indices, and mismatched chunk counts`() {
+        val tid = ByteArray(ProtocolConstants.TRANSFER_ID_BYTES) { 1 }
+        assertThrows(IllegalArgumentException::class.java) {
+            DropFrame.Manifest(tid, ProtocolConstants.DEFAULT_CHUNK_SIZE, files = emptyList())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DropFrame.Manifest(
+                tid,
+                ProtocolConstants.DEFAULT_CHUNK_SIZE,
+                files = listOf(DropFrame.FileEntry(0, "fake.bin", sizeBytes = 10L, chunkCount = 999_999)),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            val e1 = DropFrame.FileEntry(0, "a.bin", sizeBytes = 10L, chunkCount = 1)
+            val e2 = DropFrame.FileEntry(0, "b.bin", sizeBytes = 10L, chunkCount = 1)
+            DropFrame.Manifest(tid, ProtocolConstants.DEFAULT_CHUNK_SIZE, files = listOf(e1, e2))
+        }
+    }
+
+    @Test
+    fun `resume store automatically prunes stale checkpoints older than 7 days`(@TempDir tempDir: File) {
+        val stale = File(tempDir, "old.resume").apply {
+            writeBytes(byteArrayOf(1, 2, 3))
+            setLastModified(System.currentTimeMillis() - 10L * 24 * 60 * 60 * 1000)
+        }
+        val fresh = File(tempDir, "fresh.resume").apply {
+            writeBytes(byteArrayOf(4, 5, 6))
+        }
+        ResumeStore(tempDir)
+        assertFalse(stale.exists(), "Stale .resume file should be pruned")
+        assertTrue(fresh.exists(), "Recent .resume file should be kept")
     }
 }

@@ -77,3 +77,50 @@ class LocalWritableHandle(file: File, expectedSizeBytes: Long? = null) : Writabl
         raf.close()
     }
 }
+
+/**
+ * Cross-platform safe filename sanitizer & non-overwriting file resolver for Windows, Linux, macOS, and Android.
+ */
+object SafeFileNaming {
+
+    private val WINDOWS_RESERVED = setOf(
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    )
+
+    fun sanitizeFileName(raw: String): String {
+        val leaf = raw
+            .replace('\u0000', '_')
+            .replace('\\', '/')
+            .substringAfterLast('/')
+            .filter { it >= ' ' && it != '\u007F' }
+            .replace("..", "_")
+            .replace(Regex("""[<>:"|?*]"""), "_")
+            .trim()
+            .trimStart('.')
+            .trimEnd('.', ' ')
+
+        if (leaf.isEmpty()) return "drop_file_${System.currentTimeMillis()}"
+        val baseUpper = leaf.substringBefore('.').uppercase()
+        return if (baseUpper in WINDOWS_RESERVED) "_$leaf" else leaf
+    }
+
+    /**
+     * Resolves a target file inside [dir]. When [allowOverwrite] is false (new transfer, not resuming),
+     * appends ` (1)`, ` (2)`, ... so existing files in Downloads/DROP are never silently overwritten.
+     */
+    fun resolveTargetFile(dir: File, rawName: String, allowOverwrite: Boolean): File {
+        val safe = sanitizeFileName(rawName)
+        val initial = File(dir, safe)
+        if (allowOverwrite || !initial.exists()) return initial
+        val dot = safe.lastIndexOf('.')
+        val stem = if (dot > 0) safe.substring(0, dot) else safe
+        val ext = if (dot > 0) safe.substring(dot) else ""
+        for (i in 1..9_999) {
+            val candidate = File(dir, "$stem ($i)$ext")
+            if (!candidate.exists()) return candidate
+        }
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+}

@@ -187,7 +187,7 @@ object FrameCodec {
                 val chunkSize = input.readInt()
                 val compression = CompressionMode.fromCode(input.readByte())
                 val count = input.readInt()
-                if (count < 0 || count > 100_000) {
+                if (count <= 0 || count > DropFrame.Manifest.MAX_MANIFEST_FILES) {
                     throw ProtocolException("Invalid manifest file count: $count")
                 }
                 val files = ArrayList<DropFrame.FileEntry>(count)
@@ -202,7 +202,11 @@ object FrameCodec {
                         ),
                     )
                 }
-                DropFrame.Manifest(transferId, chunkSize, compression, files)
+                try {
+                    DropFrame.Manifest(transferId, chunkSize, compression, files)
+                } catch (e: IllegalArgumentException) {
+                    throw ProtocolException(e.message ?: "Invalid manifest", e)
+                }
             }
 
             FrameType.MANIFEST_ACK -> {

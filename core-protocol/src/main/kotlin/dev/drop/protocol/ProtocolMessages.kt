@@ -36,9 +36,17 @@ sealed class DropFrame(val type: FrameType) {
         }
 
         companion object {
+            const val MAX_FILE_SIZE_BYTES: Long = 1L shl 40 // 1 TiB per file ceiling
+
             fun calculateChunkCount(sizeBytes: Long, chunkSizeBytes: Int): Int {
+                require(sizeBytes in 0L..MAX_FILE_SIZE_BYTES) { "sizeBytes out of bounds: $sizeBytes" }
+                require(chunkSizeBytes in ProtocolConstants.MIN_CHUNK_SIZE..ProtocolConstants.MAX_CHUNK_SIZE) {
+                    "chunkSizeBytes out of bounds: $chunkSizeBytes"
+                }
                 if (sizeBytes <= 0L) return 0
-                return ((sizeBytes + chunkSizeBytes - 1L) / chunkSizeBytes).toInt()
+                val count = (sizeBytes + chunkSizeBytes.toLong() - 1L) / chunkSizeBytes.toLong()
+                require(count in 0L..Int.MAX_VALUE.toLong()) { "chunkCount overflow: $count" }
+                return count.toInt()
             }
         }
     }
@@ -59,6 +67,21 @@ sealed class DropFrame(val type: FrameType) {
             require(chunkSizeBytes in ProtocolConstants.MIN_CHUNK_SIZE..ProtocolConstants.MAX_CHUNK_SIZE) {
                 "chunkSizeBytes out of bounds: $chunkSizeBytes"
             }
+            require(files.isNotEmpty() && files.size <= MAX_MANIFEST_FILES) {
+                "Manifest file count out of bounds: ${files.size}"
+            }
+            val seenIndices = HashSet<Int>(files.size)
+            for (f in files) {
+                require(seenIndices.add(f.fileIndex)) { "Duplicate fileIndex in manifest: ${f.fileIndex}" }
+                val expectedChunks = FileEntry.calculateChunkCount(f.sizeBytes, chunkSizeBytes)
+                require(f.chunkCount == expectedChunks) {
+                    "Chunk count mismatch for file ${f.fileIndex}: got ${f.chunkCount}, expected $expectedChunks"
+                }
+            }
+        }
+
+        companion object {
+            const val MAX_MANIFEST_FILES: Int = 10_000
         }
 
         override fun equals(other: Any?): Boolean {

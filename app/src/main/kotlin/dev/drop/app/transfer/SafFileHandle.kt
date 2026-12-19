@@ -101,9 +101,14 @@ object SafUriHelper {
         )
     }
 
-    fun openReceiveTarget(context: Context, relativeName: String, expectedSizeBytes: Long): Pair<File, WritableFileHandle> {
+    fun openReceiveTarget(
+        context: Context,
+        relativeName: String,
+        expectedSizeBytes: Long,
+        allowOverwrite: Boolean = false,
+    ): Pair<File, WritableFileHandle> {
         val safeName = sanitizeRelativeName(relativeName)
-        val target = resolveWritableTargetFile(context, safeName)
+        val target = resolveWritableTargetFile(context, safeName, allowOverwrite)
         target.parentFile?.mkdirs()
         if (!target.exists()) target.createNewFile()
         val pfd = ParcelFileDescriptor.open(
@@ -113,27 +118,23 @@ object SafUriHelper {
         return target to SafWritableHandle(pfd)
     }
 
-    private fun resolveWritableTargetFile(context: Context, safeName: String): File {
+    private fun resolveWritableTargetFile(context: Context, safeName: String, allowOverwrite: Boolean): File {
         @Suppress("DEPRECATION")
         val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (publicDownloads != null) {
             val dropDir = File(publicDownloads, "DROP")
+            val candidate = SafeFileNaming.resolveTargetFile(dropDir, safeName, allowOverwrite)
             val created = runCatching {
                 dropDir.mkdirs()
-                val probe = File(dropDir, safeName)
-                if (!probe.exists()) probe.createNewFile()
-                probe.canWrite()
+                if (!candidate.exists()) candidate.createNewFile()
+                candidate.canWrite()
             }.getOrDefault(false)
-            if (created) return File(dropDir, safeName)
+            if (created) return candidate
         }
         val appDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             ?: File(context.filesDir, "received")
-        return File(appDir, safeName)
+        return SafeFileNaming.resolveTargetFile(appDir, safeName, allowOverwrite)
     }
 
-    fun sanitizeRelativeName(raw: String): String {
-        val base = raw.replace('\\', '/').substringAfterLast('/').trim()
-        return base.ifEmpty { "drop_file_${System.currentTimeMillis()}" }
-            .replace("..", "_")
-    }
+    fun sanitizeRelativeName(raw: String): String = SafeFileNaming.sanitizeFileName(raw)
 }

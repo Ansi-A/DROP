@@ -5,6 +5,7 @@ import dev.drop.app.transfer.LocalWritableHandle
 import dev.drop.app.transfer.MultiLaneTransferCoordinator
 import dev.drop.app.transfer.OutgoingFileSpec
 import dev.drop.app.transfer.ResumeStore
+import dev.drop.app.transfer.SafeFileNaming
 import dev.drop.app.transfer.TransferConfig
 import dev.drop.app.transfer.TransferProgress
 import dev.drop.app.transfer.TransferResult
@@ -191,16 +192,27 @@ class DesktopTransferController(
                                 maxLanes = 6,
                             )
                             val result = try {
+                                var currentIsResume = false
                                 coordinator.receiveFiles(
                                     server = server,
                                     primaryConnection = activeConn,
                                     localDeviceName = deviceName,
                                     openTarget = { entry ->
-                                        val safeName = entry.relativePath.replace('\\', '/').substringAfterLast('/').replace("..", "_")
-                                        val outFile = File(receiveDir, safeName)
+                                        val outFile = SafeFileNaming.resolveTargetFile(
+                                            dir = receiveDir,
+                                            rawName = entry.relativePath,
+                                            allowOverwrite = currentIsResume,
+                                        )
                                         outFile.absolutePath to LocalWritableHandle(outFile, entry.sizeBytes)
                                     },
-                                    onApprovalRequired = { peerName, _, _ ->
+                                    onApprovalRequired = { peerName, _, manifest ->
+                                        receiveDir.mkdirs()
+                                        val freeBytes = receiveDir.usableSpace
+                                        if (freeBytes > 0L && manifest.totalBytes > freeBytes) {
+                                            onStatus("Storage is full — need ${formatBytes(manifest.totalBytes)}, only ${formatBytes(freeBytes)} free")
+                                            return@receiveFiles false
+                                        }
+                                        currentIsResume = resumeStore.load(manifest.transferId) != null
                                         transferInProgress.set(true)
                                         onLinkInfo("$modeLabel · 6L ${activeConn.tlsProtocol}")
                                         val session = ConnectedPhoneSession(

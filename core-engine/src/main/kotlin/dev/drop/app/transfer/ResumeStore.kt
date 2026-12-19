@@ -13,6 +13,17 @@ class ResumeStore(
 ) {
     init {
         directory.mkdirs()
+        pruneStaleCheckpoints()
+    }
+
+    /** Deletes abandoned `.resume` / `.tmp` checkpoints older than [maxAgeMs] (default 7 days). */
+    fun pruneStaleCheckpoints(maxAgeMs: Long = 7L * 24 * 60 * 60 * 1000) {
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        directory.listFiles()?.forEach { f ->
+            if (f.isFile && (f.name.endsWith(".resume") || f.name.endsWith(".tmp")) && f.lastModified() < cutoff) {
+                runCatching { f.delete() }
+            }
+        }
     }
 
     fun load(transferId: ByteArray): ResumeState? {

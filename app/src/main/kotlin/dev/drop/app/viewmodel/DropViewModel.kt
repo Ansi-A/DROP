@@ -439,6 +439,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             resumeStore = resumeStore,
                             maxLanes = 6,
                         )
+                        var pcBackchannelIsResume = false
                         val result = multiLane.receiveFiles(
                             server = server,
                             primaryConnection = activeConn,
@@ -448,10 +449,17 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     appContext,
                                     entry.relativePath,
                                     entry.sizeBytes,
+                                    allowOverwrite = pcBackchannelIsResume,
                                 )
                                 file.absolutePath to handle
                             },
-                            onApprovalRequired = { peerName, _, _ ->
+                            onApprovalRequired = { peerName, _, manifest ->
+                                val freeBytes = appContext.filesDir.usableSpace
+                                if (freeBytes > 0L && manifest.totalBytes > freeBytes) {
+                                    setStatus("Storage is full — free up space and retry")
+                                    return@receiveFiles false
+                                }
+                                pcBackchannelIsResume = resumeStore.load(manifest.transferId) != null
                                 _uiState.update {
                                     it.copy(
                                         connectedPeerName = peerName,
@@ -695,6 +703,12 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     fun handleIncomingDeepLink(uri: Uri?) {
         val raw = uri?.toString() ?: return
         if (!raw.startsWith("drop://v1?", ignoreCase = true)) return
+        // Security: require a TLS fingerprint pin on external BROWSABLE deep links to prevent LAN MITM
+        val parsed = dev.drop.discovery.BootstrapPayload.parse(raw)
+        if (parsed == null || parsed.fingerprintPrefix.isBlank()) {
+            _uiState.update { it.copy(errorBanner = "Ignored unverified DROP link (missing TLS fingerprint pin).") }
+            return
+        }
         if (_uiState.value.selectedFiles.isNotEmpty()) {
             connectViaBootstrapInput(raw)
         } else {
@@ -1015,6 +1029,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             resumeStore = resumeStore,
                             maxLanes = 6,
                         )
+                        var recvIsResume = false
                         val result = multiLane.receiveFiles(
                             server = server,
                             primaryConnection = activeConn,
@@ -1024,10 +1039,19 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     appContext,
                                     entry.relativePath,
                                     entry.sizeBytes,
+                                    allowOverwrite = recvIsResume,
                                 )
                                 file.absolutePath to handle
                             },
                             onApprovalRequired = { peerName, sasCode, manifest ->
+                                // Stop BLE GATT advertising once a peer connects to minimize credential exposure
+                                bleDiscovery.stopAdvertising()
+                                val freeBytes = appContext.filesDir.usableSpace
+                                if (freeBytes > 0L && manifest.totalBytes > freeBytes) {
+                                    setStatus("Storage is full — free up space and retry")
+                                    return@receiveFiles false
+                                }
+                                recvIsResume = resumeStore.load(manifest.transferId) != null
                                 _uiState.update { it.copy(connectedPeerName = peerName) }
                                 val approved = if (_uiState.value.autoAcceptIncoming) {
                                     true

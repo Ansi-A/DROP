@@ -174,8 +174,10 @@ class TcpTlsTransport(
                 client.tcpNoDelay = true
                 client.receiveBufferSize = socketBufferBytes
                 client.sendBufferSize = socketBufferBytes
-                client.soTimeout = 60_000
+                // Short handshake timeout (5s) prevents stalled raw TCP connections from blocking port 44589
+                client.soTimeout = 5_000
                 client.startHandshake()
+                client.soTimeout = 60_000
                 return buildConnection(client)
             } catch (t: Throwable) {
                 runCatching { client.close() }

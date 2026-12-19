@@ -58,19 +58,22 @@ class MultiLaneTransferCoordinator(
         val helperConnections = java.util.Collections.synchronizedList(mutableListOf<TransportConnection>())
         val workerThreads = mutableListOf<Thread>()
         val transferDone = AtomicBoolean(false)
+        val output0Lock = Any()
         var cancelWatcher: Thread? = null
         try {
             val streamBufSize = config.chunkSizeBytes.coerceIn(128 * 1024, 1024 * 1024)
             val input0 = DataInputStream(BufferedInputStream(primaryConnection.inputStream, streamBufSize))
             val output0 = DataOutputStream(BufferedOutputStream(primaryConnection.outputStream, streamBufSize))
 
-            // Instant cancel watcher: immediately notifies peer & unblocks all sockets on cancel
+            // Instant cancel watcher: atomically sends Cancel under output0Lock & unblocks all sockets
             cancelWatcher = Thread(
                 {
                     while (!transferDone.get()) {
                         if (cancelFlag.get()) {
                             runCatching {
-                                FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by sender"), flush = true)
+                                synchronized(output0Lock) {
+                                    FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by sender"), flush = true)
+                                }
                             }
                             runCatching { Thread.sleep(60) }
                             runCatching { primaryConnection.close() }
@@ -192,6 +195,7 @@ class MultiLaneTransferCoordinator(
                                 isHelper = isHelper,
                                 laneIn = laneIn,
                                 laneOut = laneOut,
+                                laneOutLock = if (laneId == 0) output0Lock else Any(),
                                 files = files,
                                 manifest = manifest,
                                 fileEntriesByIndex = fileEntriesByIndex,
@@ -270,6 +274,7 @@ class MultiLaneTransferCoordinator(
         isHelper: Boolean,
         laneIn: DataInputStream,
         laneOut: DataOutputStream,
+        laneOutLock: Any,
         files: List<OutgoingFileSpec>,
         manifest: DropFrame.Manifest,
         fileEntriesByIndex: Map<Int, DropFrame.FileEntry>,
@@ -407,7 +412,7 @@ class MultiLaneTransferCoordinator(
                 if (task == null) {
                     if (confirmedThisSession.get() >= expectedToSend) break
                     if (inFlight.isNotEmpty()) {
-                        laneOut.flush()
+                        synchronized(laneOutLock) { laneOut.flush() }
                     }
                     Thread.sleep(2)
                     continue
@@ -446,12 +451,14 @@ class MultiLaneTransferCoordinator(
                 )
                 val outbound = onChunkFrameTransform?.invoke(baseFrame, attempt) ?: baseFrame
                 val shouldFlush = permits.availablePermits() == 0 || workQueue.isEmpty()
-                FrameCodec.writeFrame(laneOut, outbound, flush = shouldFlush)
+                synchronized(laneOutLock) {
+                    FrameCodec.writeFrame(laneOut, outbound, flush = shouldFlush)
+                }
                 chunksTransmitted.incrementAndGet()
             }
 
             if (!laneFailed.get()) {
-                laneOut.flush()
+                synchronized(laneOutLock) { laneOut.flush() }
                 // Wait for this lane's in-flight ACKs to drain
                 while (inFlight.isNotEmpty() && !laneFailed.get() && !cancelFlag.get() && fatalError.get() == null) {
                     Thread.sleep(2)
@@ -499,6 +506,7 @@ class MultiLaneTransferCoordinator(
         val helperThreads = mutableListOf<Thread>()
         val helperConnections = java.util.Collections.synchronizedList(mutableListOf<TransportConnection>())
         val remoteCancelReason = AtomicReference<String?>(null)
+        val output0Lock = Any()
         var helperAcceptor: Thread? = null
         var cancelWatcher: Thread? = null
 
@@ -529,7 +537,9 @@ class MultiLaneTransferCoordinator(
                     while (!transferDone.get()) {
                         if (cancelFlag.get()) {
                             runCatching {
-                                FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by receiver"), flush = true)
+                                synchronized(output0Lock) {
+                                    FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by receiver"), flush = true)
+                                }
                             }
                             runCatching { Thread.sleep(60) }
                             runCatching { primaryConnection.close() }
@@ -600,22 +610,28 @@ class MultiLaneTransferCoordinator(
             val fileMap = manifest.files.associateBy { it.fileIndex }
             val expectedPrefix = "$HELPER_PREFIX${ChunkHasher.toHex(manifest.transferId)}:"
 
-            fun handleIncomingChunk(frame: DropFrame.ChunkData, out: DataOutputStream, laneReceivedCount: Int): Boolean {
+            fun handleIncomingChunk(frame: DropFrame.ChunkData, out: DataOutputStream, outLock: Any, laneReceivedCount: Int): Boolean {
                 val h = frame.header
                 val entry = fileMap[h.fileIndex]
                 val bitmap = resumeState.fileBitmaps[h.fileIndex]
                 if (entry == null || bitmap == null || h.chunkIndex !in 0 until entry.chunkCount) {
-                    FrameCodec.writeFrame(out, DropFrame.ChunkAck(h.fileIndex, h.chunkIndex, ChunkAckStatus.OUT_OF_RANGE), flush = true)
+                    synchronized(outLock) {
+                        FrameCodec.writeFrame(out, DropFrame.ChunkAck(h.fileIndex, h.chunkIndex, ChunkAckStatus.OUT_OF_RANGE), flush = true)
+                    }
                     return false
                 }
                 val expectedOffset = entry.chunkOffset(h.chunkIndex, manifest.chunkSizeBytes)
                 val expectedLen = entry.chunkLength(h.chunkIndex, manifest.chunkSizeBytes)
                 if (h.offset != expectedOffset || h.dataLength != expectedLen) {
-                    FrameCodec.writeFrame(out, DropFrame.ChunkAck(h.fileIndex, h.chunkIndex, ChunkAckStatus.OUT_OF_RANGE), flush = true)
+                    synchronized(outLock) {
+                        FrameCodec.writeFrame(out, DropFrame.ChunkAck(h.fileIndex, h.chunkIndex, ChunkAckStatus.OUT_OF_RANGE), flush = true)
+                    }
                     return false
                 }
                 if (!frame.verifyHash()) {
-                    FrameCodec.writeFrame(out, DropFrame.ChunkAck(h.fileIndex, h.chunkIndex, ChunkAckStatus.HASH_MISMATCH), flush = true)
+                    synchronized(outLock) {
+                        FrameCodec.writeFrame(out, DropFrame.ChunkAck(h.fileIndex, h.chunkIndex, ChunkAckStatus.HASH_MISMATCH), flush = true)
+                    }
                     return false
                 }
 
@@ -643,11 +659,13 @@ class MultiLaneTransferCoordinator(
                     }
                 }
 
-                FrameCodec.writeFrame(
-                    out,
-                    DropFrame.ChunkAck(h.fileIndex, h.chunkIndex, ChunkAckStatus.OK),
-                    flush = true,
-                )
+                synchronized(outLock) {
+                    FrameCodec.writeFrame(
+                        out,
+                        DropFrame.ChunkAck(h.fileIndex, h.chunkIndex, ChunkAckStatus.OK),
+                        flush = true,
+                    )
+                }
 
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 val receivedThisSession = (nowBytes - resumedBytes).coerceAtLeast(0L)
@@ -682,6 +700,10 @@ class MultiLaneTransferCoordinator(
                                 {
                                     helperConn.use { conn ->
                                         runCatching {
+                                            // Pin every helper lane to the primary lane's TLS certificate fingerprint
+                                            if (!conn.peerFingerprintSha256.contentEquals(primaryConnection.peerFingerprintSha256)) {
+                                                return@use
+                                            }
                                             val hIn = DataInputStream(BufferedInputStream(conn.inputStream, streamBufSize))
                                             val hOut = DataOutputStream(BufferedOutputStream(conn.outputStream, streamBufSize))
                                             val hHello = FrameCodec.readFrame(hIn) as? DropFrame.Hello ?: return@use
@@ -689,13 +711,14 @@ class MultiLaneTransferCoordinator(
                                             FrameCodec.writeFrame(hOut, DropFrame.Hello(deviceName = HELPER_ACK_NAME, capabilities = localCaps))
 
                                             val hBuf = ByteArray(config.chunkSizeBytes)
+                                            val hLock = Any()
                                             var laneCount = 0
                                             while (!transferDone.get() && !cancelFlag.get()) {
                                                 val f = FrameCodec.readFrame(hIn, reusableChunkBuffer = hBuf)
                                                 when (f) {
                                                     is DropFrame.ChunkData -> {
                                                         laneCount++
-                                                        handleIncomingChunk(f, hOut, laneCount)
+                                                        handleIncomingChunk(f, hOut, hLock, laneCount)
                                                     }
                                                     is DropFrame.Cancel -> {
                                                         hOut.flush()
@@ -741,7 +764,7 @@ class MultiLaneTransferCoordinator(
                 when (frame) {
                     is DropFrame.ChunkData -> {
                         primaryLaneCount++
-                        handleIncomingChunk(frame, output0, primaryLaneCount)
+                        handleIncomingChunk(frame, output0, output0Lock, primaryLaneCount)
                     }
 
                     is DropFrame.TransferComplete -> {
