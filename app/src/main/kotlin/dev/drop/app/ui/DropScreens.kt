@@ -1,0 +1,1999 @@
+package dev.drop.app.ui
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import dev.drop.app.transfer.ReceivedFileItem
+import dev.drop.app.transfer.ShareCategory
+import dev.drop.app.transfer.ShareableItem
+import dev.drop.app.transfer.TransferResult
+import dev.drop.app.viewmodel.DropRole
+import dev.drop.app.viewmodel.DropScreen
+import dev.drop.app.viewmodel.DropUiState
+import dev.drop.app.viewmodel.SystemActionKind
+import dev.drop.discovery.DiscoveredPeer
+import dev.drop.discovery.QrMatrixEncoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@Composable
+fun DropAppRoot(
+    state: DropUiState,
+    onStartSend: () -> Unit,
+    onStartReceive: () -> Unit,
+    onStartSendToPcWifi: () -> Unit,
+    onStartSendToPcUsb: () -> Unit,
+    onStartReceiveFromPc: () -> Unit,
+    onOpenReceived: () -> Unit,
+    onSelectChunkSize: (Int) -> Unit,
+    onSelectCategory: (ShareCategory) -> Unit,
+    onToggleSystemApps: () -> Unit,
+    onRefreshCategory: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleItem: (ShareableItem) -> Unit,
+    onClearSelection: () -> Unit,
+    onRequestMediaPermission: () -> Unit,
+    onLoadAppIcon: (String) -> Bitmap?,
+    onLoadMediaThumbnail: (Uri) -> Bitmap?,
+    onPickFiles: () -> Unit,
+    onProceedToDiscovery: () -> Unit,
+    onStartInstantHotspot: () -> Unit,
+    onToggleAutoAccept: () -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onCloseQrScanner: () -> Unit,
+    onSelectPeer: (DiscoveredPeer) -> Unit,
+    onConnectBootstrap: (String) -> Unit,
+    onApproveIncoming: (Boolean) -> Unit,
+    onCancelTransfer: () -> Unit,
+    onOpenOrInstallFile: (File) -> Unit,
+    onDeleteReceivedFile: (File) -> Unit,
+    onStatusAction: (SystemActionKind) -> Unit,
+    onRequestAllPermissions: () -> Unit,
+    onSendMore: () -> Unit,
+    onStayReadyReceive: () -> Unit,
+    onReturnHome: () -> Unit,
+    onDismissError: () -> Unit,
+    benchmarkSlot: (@Composable () -> Unit)? = null,
+) {
+    var showSplash by remember { mutableStateOf(true) }
+    var showPrivacySheet by remember { mutableStateOf(false) }
+    var showPcSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        delay(650L)
+        showSplash = false
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                if (state.screen != DropScreen.HOME && (state.liveStatus.isNotBlank() || state.statusAction != null)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = state.liveStatus.ifBlank { "Ready" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            state.statusAction?.let { action ->
+                                Button(
+                                    onClick = { onStatusAction(action.kind) },
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(action.label, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+            ) {
+                state.errorBanner?.let { err ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = err,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onDismissError) { Text("OK") }
+                        }
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = state.screen,
+                    transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                    label = "drop-screen-transition",
+                    modifier = Modifier.weight(1f),
+                ) { targetScreen ->
+                    when (targetScreen) {
+                        DropScreen.HOME -> HomeScreen(
+                            state = state,
+                            onStartSend = onStartSend,
+                            onStartReceive = onStartReceive,
+                            onOpenReceived = onOpenReceived,
+                            onSelectChunkSize = onSelectChunkSize,
+                            onRequestAllPermissions = onRequestAllPermissions,
+                            onOpenPcTransfer = { showPcSheet = true },
+                            onOpenPrivacyInfo = { showPrivacySheet = true },
+                            benchmarkSlot = benchmarkSlot,
+                        )
+
+                        DropScreen.FILE_SELECTION -> FileSelectionScreen(
+                            state = state,
+                            onSelectCategory = onSelectCategory,
+                            onToggleSystemApps = onToggleSystemApps,
+                            onRefreshCategory = onRefreshCategory,
+                            onSearchQueryChange = onSearchQueryChange,
+                            onToggleItem = onToggleItem,
+                            onClearSelection = onClearSelection,
+                            onRequestMediaPermission = onRequestMediaPermission,
+                            onLoadAppIcon = onLoadAppIcon,
+                            onLoadMediaThumbnail = onLoadMediaThumbnail,
+                            onPickFiles = onPickFiles,
+                            onContinue = onProceedToDiscovery,
+                            onBack = onReturnHome,
+                        )
+
+                        DropScreen.DISCOVERY -> DiscoveryScreen(
+                            state = state,
+                            onStartInstantHotspot = onStartInstantHotspot,
+                            onToggleAutoAccept = onToggleAutoAccept,
+                            onOpenQrScanner = onOpenQrScanner,
+                            onCloseQrScanner = onCloseQrScanner,
+                            onSelectPeer = onSelectPeer,
+                            onConnectBootstrap = onConnectBootstrap,
+                            onBack = onReturnHome,
+                        )
+
+                        DropScreen.CONFIRM_CONNECTION -> ConnectionConfirmationScreen(
+                            state = state,
+                            onApprove = onApproveIncoming,
+                            onCancel = onCancelTransfer,
+                        )
+
+                        DropScreen.TRANSFER_PROGRESS -> TransferProgressScreen(
+                            state = state,
+                            onCancel = onCancelTransfer,
+                        )
+
+                        DropScreen.TRANSFER_DONE -> TransferCompletedScreen(
+                            state = state,
+                            onOpenOrInstallFile = onOpenOrInstallFile,
+                            onOpenReceived = onOpenReceived,
+                            onSendMore = onSendMore,
+                            onStayReadyReceive = onStayReadyReceive,
+                            onDone = onReturnHome,
+                        )
+
+                        DropScreen.RECEIVED_FILES -> ReceivedFilesScreen(
+                            files = state.receivedFiles,
+                            onOpenOrInstall = onOpenOrInstallFile,
+                            onDelete = onDeleteReceivedFile,
+                            onBack = onReturnHome,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Smooth animated monochrome splash overlay on cold start
+        AnimatedVisibility(
+            visible = showSplash,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(260)),
+        ) {
+            DropSplashScreen()
+        }
+
+        if (showPrivacySheet) {
+            PrivacyAndAboutDialog(onDismiss = { showPrivacySheet = false })
+        }
+
+        if (showPcSheet) {
+            PcTransferDialog(
+                onSendWifi = {
+                    showPcSheet = false
+                    onStartSendToPcWifi()
+                },
+                onSendUsb = {
+                    showPcSheet = false
+                    onStartSendToPcUsb()
+                },
+                onReceiveFromPc = {
+                    showPcSheet = false
+                    onStartReceiveFromPc()
+                },
+                onDismiss = { showPcSheet = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DropSplashScreen() {
+    var appeared by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { appeared = true }
+    val scale by animateFloatAsState(
+        targetValue = if (appeared) 1f else 0.90f,
+        animationSpec = tween(durationMillis = 360),
+        label = "splash-scale",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.scale(scale),
+        ) {
+            Icon(
+                imageVector = DropIcons.DropLogo,
+                contentDescription = "DROP",
+                tint = Color.White,
+                modifier = Modifier.size(92.dp),
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "DROP",
+                color = Color.White,
+                fontSize = 40.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 9.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "OFFLINE · DIRECT · ZERO TRACKING",
+                color = Color(0xFF9E9E9E),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 2.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrivacyAndAboutDialog(onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(DropIcons.Shield, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Text(
+                            text = "PRIVACY & ABOUT",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.5.sp,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(DropIcons.Close, contentDescription = "Close", modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("ZERO TRACKING · 100% OFFLINE", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "DROP has zero analytics, zero ads, zero cloud servers, zero accounts, and zero Google Play Services. Your files travel directly between your devices and never touch the internet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("HOW IT WORKS", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "1. Receiver opens a private 5 GHz Wi-Fi Direct / offline hotspot link and shares a one-time QR + BLE invite.\n" +
+                            "2. Sender joins automatically and opens up to 6 parallel TLS 1.3 encrypted lanes.\n" +
+                            "3. Every 2 MiB chunk is verified with SHA-256 before saving. If a link drops, transfers resume right where they stopped.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("OPEN SOURCE & LIGHTWEIGHT", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Built natively in Kotlin & Jetpack Compose (~1.2 MB release APK). Open-source, transparent, and designed to stay fast and private forever.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("GOT IT", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PcTransferDialog(
+    onSendWifi: () -> Unit,
+    onSendUsb: () -> Unit,
+    onReceiveFromPc: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(DropIcons.Laptop, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Column {
+                            Text(
+                                text = "PC TRANSFER",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.5.sp,
+                            )
+                            Text(
+                                text = "WINDOWS · LINUX · MACOS",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(DropIcons.Close, contentDescription = "Close", modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                Button(
+                    onClick = onSendWifi,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                    ) {
+                        Text("CONNECT TO PC · WI-FI / HOTSPOT", fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                        Text(
+                            "2-way session · Scan PC QR once, then send & receive freely (use 5 GHz Hotspot for 30+ MB/s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f),
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSendUsb,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                    ) {
+                        Text("CONNECT TO PC · USB-C CABLE", fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+                        Text(
+                            "2-way cable turbo · Works offline even in Airplane Mode (click Activate on PC)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = onReceiveFromPc,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Just wait to receive from PC (show IP & QR)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    state: DropUiState,
+    onStartSend: () -> Unit,
+    onStartReceive: () -> Unit,
+    onOpenReceived: () -> Unit,
+    onSelectChunkSize: (Int) -> Unit,
+    onRequestAllPermissions: () -> Unit,
+    onOpenPcTransfer: () -> Unit,
+    onOpenPrivacyInfo: () -> Unit,
+    benchmarkSlot: (@Composable () -> Unit)?,
+) {
+    @Suppress("UNUSED_VARIABLE")
+    val unusedSelect = onSelectChunkSize
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = DropIcons.DropLogo,
+                    contentDescription = "DROP Logo",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(54.dp),
+                )
+                Column {
+                    Text(
+                        text = "DROP",
+                        fontSize = 42.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 7.sp,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "OFFLINE · DIRECT · OPEN SOURCE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.6.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Top-right compact PC transfer chip + Privacy/About pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    onClick = onOpenPcTransfer,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.height(40.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = DropIcons.Laptop,
+                            contentDescription = "Send or Receive with PC",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "PC",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onOpenPrivacyInfo,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = CircleShape,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = DropIcons.Info,
+                            contentDescription = "Privacy & About DROP",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // Primary hero SEND card — pure stark contrast
+            Surface(
+                onClick = onStartSend,
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(108.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "SEND",
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 3.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Apps · Photos · Videos · Files",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.72f),
+                        )
+                    }
+                    Icon(
+                        imageVector = DropIcons.Send,
+                        contentDescription = "Send",
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+
+            // Secondary hero RECEIVE card — crisp 1.5dp outline
+            Surface(
+                onClick = onStartReceive,
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onBackground),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(108.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "RECEIVE",
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 3.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Create direct link · Show QR",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = DropIcons.Receive,
+                        contentDescription = "Receive",
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Surface(
+                onClick = onOpenReceived,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = DropIcons.Folder,
+                            contentDescription = "Received",
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = "RECEIVED FILES & APPS",
+                            style = MaterialTheme.typography.labelLarge,
+                            letterSpacing = 1.2.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "${state.receivedFiles.size}",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Icon(
+                            imageVector = DropIcons.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            // Minimal monochrome permission status lights (solid dot = granted, hollow ring = tap to allow)
+            val perms = state.permissions
+            Surface(
+                onClick = onRequestAllPermissions,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PermissionLight("Wi-Fi", perms.wifi)
+                    PermissionLight("BT", perms.bluetooth)
+                    PermissionLight("Cam", perms.camera)
+                    PermissionLight("Files", perms.media)
+                    PermissionLight("Notif", perms.notifications)
+                }
+            }
+            Text(
+                text = state.deviceName,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+            benchmarkSlot?.invoke()
+        }
+    }
+}
+
+@Composable
+private fun PermissionLight(label: String, granted: Boolean) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Surface(
+            color = if (granted) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+            border = BorderStroke(
+                width = 1.5.dp,
+                color = if (granted) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
+            shape = CircleShape,
+            modifier = Modifier.size(8.dp),
+        ) {}
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            color = if (granted) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun FileSelectionScreen(
+    state: DropUiState,
+    onSelectCategory: (ShareCategory) -> Unit,
+    onToggleSystemApps: () -> Unit,
+    onRefreshCategory: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleItem: (ShareableItem) -> Unit,
+    onClearSelection: () -> Unit,
+    onRequestMediaPermission: () -> Unit,
+    onLoadAppIcon: (String) -> Bitmap?,
+    onLoadMediaThumbnail: (Uri) -> Bitmap?,
+    onPickFiles: () -> Unit,
+    onContinue: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val activeCategory = state.activeCategory
+    val rawItems = state.catalogByCategory[activeCategory].orEmpty()
+    val filteredItems = remember(rawItems, state.searchQuery) {
+        val q = state.searchQuery.trim()
+        if (q.isEmpty()) rawItems
+        else rawItems.filter {
+            it.title.contains(q, ignoreCase = true) || it.subtitle.contains(q, ignoreCase = true)
+        }
+    }
+    val needsMediaPerm = activeCategory != ShareCategory.APPS && !state.hasMediaPermission
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            ScreenHeader(title = "SEND", onBack = onBack)
+            TextButton(onClick = onPickFiles) {
+                Icon(DropIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("STORAGE")
+            }
+        }
+
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+        ) {
+            items(ShareCategory.entries) { category ->
+                val catIcon = when (category) {
+                    ShareCategory.APPS -> DropIcons.Apps
+                    ShareCategory.PHOTOS -> DropIcons.Photo
+                    ShareCategory.VIDEOS -> DropIcons.Video
+                    ShareCategory.AUDIO -> DropIcons.Audio
+                    ShareCategory.FILES -> DropIcons.FileDoc
+                }
+                FilterChip(
+                    selected = activeCategory == category,
+                    onClick = { onSelectCategory(category) },
+                    leadingIcon = {
+                        Icon(catIcon, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text(category.label) },
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = state.searchQuery,
+            onValueChange = onSearchQueryChange,
+            leadingIcon = {
+                Icon(DropIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+            },
+            placeholder = { Text("Search ${activeCategory.label.lowercase()}…") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+        )
+
+        if (activeCategory == ShareCategory.APPS) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = state.includeSystemApps,
+                    onClick = onToggleSystemApps,
+                    label = { Text("System Apps") },
+                )
+                TextButton(onClick = onRefreshCategory) {
+                    Icon(DropIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("${filteredItems.size}")
+                }
+            }
+        }
+
+        if (needsMediaPerm) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Allow media access to browse ${activeCategory.label.lowercase()}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(onClick = onRequestMediaPermission) {
+                        Text("Allow")
+                    }
+                }
+            }
+        }
+
+        if (activeCategory == ShareCategory.FILES) {
+            OutlinedButton(
+                onClick = onPickFiles,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+            ) {
+                Icon(DropIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Browse Any Folder / File")
+            }
+        }
+
+        when {
+            state.loadingCategory == activeCategory -> {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp)
+                }
+            }
+
+            filteredItems.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (state.searchQuery.isNotBlank()) {
+                            "No matches for \"${state.searchQuery}\""
+                        } else {
+                            "No ${activeCategory.label.lowercase()} found."
+                        },
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(filteredItems, key = { it.id }) { item ->
+                        ShareableItemRow(
+                            item = item,
+                            selected = item.id in state.selectedItemIds,
+                            onLoadAppIcon = onLoadAppIcon,
+                            onLoadMediaThumbnail = onLoadMediaThumbnail,
+                            onClick = { onToggleItem(item) },
+                        )
+                    }
+                }
+            }
+        }
+
+        val totalBytes = state.selectedFiles.sumOf { it.sizeBytes }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "${state.selectedFiles.size} SELECTED · ${Formatters.formatBytes(totalBytes)}",
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+            )
+            if (state.selectedFiles.isNotEmpty()) {
+                TextButton(onClick = onClearSelection) { Text("Clear") }
+            }
+        }
+        Button(
+            onClick = onContinue,
+            enabled = state.selectedFiles.isNotEmpty(),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+        ) {
+            Icon(DropIcons.QrCode, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = if (state.selectedFiles.isEmpty()) "SELECT ITEMS TO SEND"
+                else "SEND (${state.selectedFiles.size})",
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.5.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShareableItemRow(
+    item: ShareableItem,
+    selected: Boolean,
+    onLoadAppIcon: (String) -> Bitmap?,
+    onLoadMediaThumbnail: (Uri) -> Bitmap?,
+    onClick: () -> Unit,
+) {
+    val thumb by produceState<Bitmap?>(initialValue = null, key1 = item.id) {
+        value = withContext(Dispatchers.IO) {
+            when {
+                item.packageName != null -> onLoadAppIcon(item.packageName)
+                item.contentUri != null && (item.category == ShareCategory.PHOTOS || item.category == ShareCategory.VIDEOS) ->
+                    onLoadMediaThumbnail(item.contentUri)
+                else -> null
+            }
+        }
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline,
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val bmp = thumb
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                )
+            } else {
+                val catIcon = when (item.category) {
+                    ShareCategory.APPS -> DropIcons.Apps
+                    ShareCategory.PHOTOS -> DropIcons.Photo
+                    ShareCategory.VIDEOS -> DropIcons.Video
+                    ShareCategory.AUDIO -> DropIcons.Audio
+                    ShareCategory.FILES -> DropIcons.FileDoc
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = catIcon,
+                            contentDescription = item.category.label,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "${Formatters.formatBytes(item.sizeBytes)} · ${item.subtitle}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onClick() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DiscoveryScreen(
+    state: DropUiState,
+    onStartInstantHotspot: () -> Unit,
+    onToggleAutoAccept: () -> Unit,
+    onOpenQrScanner: () -> Unit,
+    onCloseQrScanner: () -> Unit,
+    onSelectPeer: (DiscoveredPeer) -> Unit,
+    onConnectBootstrap: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val discovery = state.discovery
+    Column(modifier = Modifier.fillMaxSize()) {
+        ScreenHeader(
+            title = if (state.role == DropRole.RECEIVER) "RECEIVE" else "CONNECT",
+            onBack = onBack,
+        )
+        Spacer(Modifier.height(8.dp))
+
+        if (state.role == DropRole.RECEIVER) {
+            val uri = discovery.bootstrapUri
+            val hs = discovery.hotspot
+            val clipboard = LocalClipboardManager.current
+
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (!uri.isNullOrBlank()) {
+                        QrCodeCanvas(payload = uri, modifier = Modifier.size(240.dp))
+                    } else {
+                        Box(
+                            modifier = Modifier.size(240.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.dp)
+                        }
+                    }
+
+                    Text(
+                        text = "SCAN THIS QR ON SENDER",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (hs != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(DropIcons.Hotspot, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "${hs.bandLabel.uppercase()} ACTIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Text(
+                                    text = "SSID: ${hs.ssid}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                                Text(
+                                    text = "PASS: ${hs.passphrase}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                Text(
+                                    text = "SAME WI-FI MODE · ${discovery.localHost ?: "local"}:${discovery.localPort}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                OutlinedButton(
+                                    onClick = onStartInstantHotspot,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Start Direct Hotspot (20+ MB/s)")
+                                }
+                            }
+                        }
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto-accept transfers", fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Instant start when QR is scanned",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = state.autoAcceptIncoming,
+                                onCheckedChange = { onToggleAutoAccept() },
+                            )
+                        }
+                    }
+                }
+
+                if (!uri.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = { clipboard.setText(AnnotatedString(uri)) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(DropIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Copy Link")
+                    }
+                }
+            }
+        } else {
+            var showManual by remember { mutableStateOf(false) }
+            var manualInput by remember { mutableStateOf("") }
+
+            // Auto-discovered nearby peers (BLE / Wi-Fi) appear right at the top for 1-tap connect
+            if (discovery.peers.isNotEmpty()) {
+                Text(
+                    text = "NEARBY — TAP TO SEND (${discovery.peers.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height((discovery.peers.size * 72).coerceAtMost(150).dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(discovery.peers, key = { it.id }) { peer ->
+                        Surface(
+                            onClick = { onSelectPeer(peer) },
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(peer.deviceName, fontWeight = FontWeight.Black)
+                                    Text(
+                                        text = if (peer.hotspotSsid.isNotBlank()) "5 GHz Direct · Instant Join" else "${peer.backend.label} · ${peer.host}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.75f),
+                                    )
+                                }
+                                Icon(
+                                    imageVector = DropIcons.Send,
+                                    contentDescription = "Send to peer",
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
+            if (state.isQrScannerOpen) {
+                QrCameraScannerView(
+                    onQrDetected = onConnectBootstrap,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                )
+            } else {
+                Button(
+                    onClick = onOpenQrScanner,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(60.dp),
+                ) {
+                    Icon(DropIcons.QrCode, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "ALLOW CAMERA TO SCAN QR",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.5.sp,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = { showManual = !showManual }) {
+                    Text(if (showManual) "Hide Manual" else "Manual IP / Link")
+                }
+            }
+
+            if (showManual) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = manualInput,
+                        onValueChange = { manualInput = it },
+                        placeholder = { Text("drop://v1?... or IP:port") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { onConnectBootstrap(manualInput) },
+                        enabled = manualInput.isNotBlank(),
+                    ) {
+                        Text("Go")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionConfirmationScreen(
+    state: DropUiState,
+    onApprove: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val info = state.pendingConnection ?: return
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(
+                text = if (info.isReceiver) "CONFIRM TRANSFER" else "VERIFY PAIRING",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.5.sp,
+            )
+            Text(
+                text = "${info.peerName} · ${info.tlsProtocol}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onBackground),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "PAIRING CODE (SAS)",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = info.sasCode.numeric,
+                        fontSize = 40.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = info.sasCode.formattedWords,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Text(
+                text = "${info.files.size} FILE(S) · ${Formatters.formatBytes(info.totalBytes)}",
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+            )
+            LazyColumn(
+                modifier = Modifier.height(150.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(info.files, key = { it.fileIndex }) { f ->
+                    Text(
+                        text = "• ${f.relativePath} (${Formatters.formatBytes(f.sizeBytes)})",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        if (info.isReceiver) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { onApprove(false) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp),
+                ) {
+                    Text("DECLINE")
+                }
+                Button(
+                    onClick = { onApprove(true) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp),
+                ) {
+                    Text("ACCEPT", fontWeight = FontWeight.Bold)
+                }
+            }
+        } else {
+            OutlinedButton(
+                onClick = onCancel,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text("CANCEL")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransferProgressScreen(
+    state: DropUiState,
+    onCancel: () -> Unit,
+) {
+    val prog = state.progress
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(
+                text = if (state.role == DropRole.SENDER) "SENDING" else "RECEIVING",
+                style = MaterialTheme.typography.labelLarge,
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 2.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (prog != null) {
+                val animatedProgress by animateFloatAsState(
+                    targetValue = prog.fraction,
+                    animationSpec = tween(durationMillis = 140),
+                    label = "drop-progress",
+                )
+                Text(
+                    text = Formatters.formatSpeed(prog.speedBytesPerSec),
+                    fontSize = 48.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace,
+                )
+
+                LinearProgressIndicator(
+                    progress = { animatedProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "${(prog.fraction * 100f).toInt()}%",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = if (prog.etaSeconds >= 0L) "~${Formatters.formatDuration(prog.etaSeconds * 1000L)} left" else "Calculating…",
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+
+                Text(
+                    text = "${prog.currentFileName} (${prog.currentFileIndex + 1}/${prog.totalFiles})",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "${Formatters.formatBytes(prog.bytesTransferred)} / ${Formatters.formatBytes(prog.totalBytes)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Verified · ${prog.verifiedChunks} / ${prog.totalChunks} chunks",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (prog.resumedBytes > 0L) {
+                    Text(
+                        text = "Resumed ${Formatters.formatBytes(prog.resumedBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                if (state.linkSummary.isNotBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = state.linkSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (state.linkHint.isNotBlank()) {
+                                Text(
+                                    text = state.linkHint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text("Establishing TLS 1.3 stream…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        OutlinedButton(
+            onClick = onCancel,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+        ) {
+            Text("CANCEL TRANSFER", letterSpacing = 1.sp)
+        }
+    }
+}
+
+@Composable
+private fun TransferCompletedScreen(
+    state: DropUiState,
+    onOpenOrInstallFile: (File) -> Unit,
+    onOpenReceived: () -> Unit,
+    onSendMore: () -> Unit,
+    onStayReadyReceive: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val result = state.result
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val (title, subtitle) = when (result) {
+                is TransferResult.Completed -> "DONE" to "${result.totalFiles} file(s) verified via SHA-256"
+                is TransferResult.Rejected -> "DECLINED" to result.reason
+                is TransferResult.Cancelled -> "CANCELLED" to result.reason
+                is TransferResult.Failed -> "INTERRUPTED" to "${result.message} (resume checkpoint saved)"
+                null -> "DONE" to ""
+            }
+
+            Text(
+                text = title,
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 3.sp,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (result is TransferResult.Completed) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StatRow("SIZE", Formatters.formatBytes(result.totalBytes))
+                        StatRow("AVG SPEED", Formatters.formatSpeed(result.averageBytesPerSec))
+                        StatRow("TIME", Formatters.formatDuration(result.elapsedMs))
+                        StatRow("CHUNKS", "${result.chunksVerified} verified")
+                        if (result.resumedBytes > 0L) {
+                            StatRow("RESUMED", Formatters.formatBytes(result.resumedBytes))
+                        }
+                    }
+                }
+
+                if (result.savedPaths.isNotEmpty()) {
+                    Text(
+                        text = "TAP TO INSTALL OR OPEN",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(result.savedPaths) { path ->
+                            val file = File(path)
+                            val isApk = file.extension.equals("apk", ignoreCase = true)
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = file.name,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = Formatters.formatBytes(file.length()),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Button(onClick = { onOpenOrInstallFile(file) }) {
+                                        Icon(
+                                            imageVector = if (isApk) DropIcons.Install else DropIcons.OpenExternal,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (isApk) "INSTALL" else "OPEN", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (state.role == DropRole.SENDER && state.isSessionConnected) {
+                Button(
+                    onClick = onSendMore,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                ) {
+                    Icon(DropIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("SEND MORE FILES", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                }
+            } else if (state.role == DropRole.RECEIVER) {
+                Button(
+                    onClick = onStayReadyReceive,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp),
+                ) {
+                    Icon(DropIcons.Receive, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("READY FOR NEXT FILE", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenReceived,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("ALL RECEIVED FILES")
+                }
+            }
+            OutlinedButton(
+                onClick = onDone,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+            ) {
+                Text(
+                    text = if (state.isSessionConnected) "DISCONNECT & HOME" else "HOME",
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReceivedFilesScreen(
+    files: List<ReceivedFileItem>,
+    onOpenOrInstall: (File) -> Unit,
+    onDelete: (File) -> Unit,
+    onBack: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        ScreenHeader(title = "RECEIVED (${files.size})", onBack = onBack)
+        Spacer(Modifier.height(8.dp))
+
+        if (files.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Files you receive appear here for one-tap install and open.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(files, key = { it.file.absolutePath }) { item ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.size(42.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = if (item.isApk) "APK" else item.file.extension.uppercase().take(4).ifBlank { "FILE" },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = Formatters.formatBytes(item.sizeBytes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(onClick = { onDelete(item.file) }) {
+                                Icon(
+                                    imageVector = DropIcons.Delete,
+                                    contentDescription = "Delete",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Button(onClick = { onOpenOrInstall(item.file) }) {
+                                Icon(
+                                    imageVector = if (item.isApk) DropIcons.Install else DropIcons.OpenExternal,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (item.isApk) "INSTALL" else "OPEN", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
+private fun ScreenHeader(title: String, onBack: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) {
+            Icon(
+                imageVector = DropIcons.Back,
+                contentDescription = "Back",
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.width(2.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 2.sp,
+        )
+    }
+}
+
+@Composable
+private fun QrCodeCanvas(payload: String, modifier: Modifier = Modifier) {
+    val matrix = remember(payload) { runCatching { QrMatrixEncoder.encode(payload) }.getOrNull() }
+    if (matrix == null) return
+    Surface(
+        color = Color.White,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier,
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp)
+                .background(Color.White),
+        ) {
+            val cellSize = size.minDimension / matrix.size.toFloat()
+            for (y in 0 until matrix.size) {
+                for (x in 0 until matrix.size) {
+                    if (matrix.get(x, y)) {
+                        drawRect(
+                            color = Color.Black,
+                            topLeft = Offset(x * cellSize, y * cellSize),
+                            size = Size(cellSize, cellSize),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

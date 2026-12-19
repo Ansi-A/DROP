@@ -1,0 +1,99 @@
+package dev.drop.discovery
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class DiscoveryLocalTest {
+
+    @Test
+    fun `policy selects Wi-Fi Aware first when supported on API 29+ and falls back deterministically`() {
+        val fullCaps = DeviceCapabilities(
+            sdkInt = 34,
+            hasWifiAwareFeature = true,
+            isWifiAwareAvailable = true,
+            hasWifiDirectFeature = true,
+            hasDiscoveryPermission = true,
+            localIpv4Address = "192.168.1.25",
+        )
+        val fullRes = DiscoveryPolicy.resolve(fullCaps)
+        assertEquals(DiscoveryBackend.WIFI_AWARE, fullRes.primary)
+        assertEquals(
+            listOf(
+                DiscoveryBackend.WIFI_AWARE,
+                DiscoveryBackend.WIFI_DIRECT,
+                DiscoveryBackend.LAN_NSD,
+                DiscoveryBackend.QR_BOOTSTRAP,
+            ),
+            fullRes.chain,
+        )
+        assertEquals("", fullRes.fallbackReason)
+
+        // API 28 with Wi-Fi Aware falls back to Wi-Fi Direct (data-path requires API 29+)
+        val api28 = fullCaps.copy(sdkInt = 28)
+        assertEquals(DiscoveryBackend.WIFI_DIRECT, DiscoveryPolicy.resolve(api28).primary)
+
+        // No Aware & no Direct permission falls back to LAN NSD -> QR
+        val lanOnly = fullCaps.copy(
+            hasWifiAwareFeature = false,
+            hasDiscoveryPermission = false,
+        )
+        assertEquals(
+            listOf(DiscoveryBackend.LAN_NSD, DiscoveryBackend.QR_BOOTSTRAP),
+            DiscoveryPolicy.resolve(lanOnly).chain,
+        )
+
+        // No radio & no IP falls back cleanly to QR bootstrap
+        val qrOnly = lanOnly.copy(localIpv4Address = null)
+        assertEquals(listOf(DiscoveryBackend.QR_BOOTSTRAP), DiscoveryPolicy.resolve(qrOnly).chain)
+    }
+
+    @Test
+    fun `bootstrap payload round-trips URI, parses direct host port, and rejects invalid inputs`() {
+        val payload = BootstrapPayload(
+            host = "192.168.1.42",
+            port = 49152,
+            deviceName = "Pixel 8 Pro",
+            fingerprintPrefix = "0123456789abcdef",
+        )
+        val uri = payload.toUriString()
+        assertTrue(uri.startsWith("drop://v1?"))
+        assertEquals(payload, BootstrapPayload.parse(uri))
+
+        val manual = BootstrapPayload.parse("10.0.0.5:44589")
+        assertNotNull(manual)
+        assertEquals("10.0.0.5", manual!!.host)
+        assertEquals(44589, manual.port)
+
+        assertNull(BootstrapPayload.parse(""))
+        assertNull(BootstrapPayload.parse("drop://v1?h=1.2.3.4&p=99999"))
+        assertNull(BootstrapPayload.parse("drop://v1?h=1.2.3.4&p=443&fp=not-hex!"))
+    }
+
+    @Test
+    fun `QR matrix encoder produces valid square matrix with finder patterns including hotspot credentials`() {
+        val payload = BootstrapPayload(
+            host = "192.168.43.1",
+            port = 44589,
+            deviceName = "DROP-Phone",
+            fingerprintPrefix = "deadbeefcafebabe",
+            hotspotSsid = "AndroidShare_9421",
+            hotspotPassword = "PassWord9876",
+        )
+        val uri = payload.toUriString()
+        assertEquals(payload, BootstrapPayload.parse(uri))
+
+        val matrix = QrMatrixEncoder.encode(uri)
+        assertTrue(matrix.size >= 37)
+        assertEquals(matrix.size * matrix.size, matrix.modules.size)
+        // Top-left finder pattern center (3,3) and border (0,0) must be dark, inner ring (1,1) light
+        assertTrue(matrix.get(0, 0))
+        assertTrue(matrix.get(3, 3))
+        assertTrue(!matrix.get(1, 1))
+        // Top-right and bottom-left finder centers must be dark
+        assertTrue(matrix.get(matrix.size - 4, 3))
+        assertTrue(matrix.get(3, matrix.size - 4))
+    }
+}

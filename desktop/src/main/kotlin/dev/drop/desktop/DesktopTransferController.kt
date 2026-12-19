@@ -1,0 +1,405 @@
+package dev.drop.desktop
+
+import dev.drop.app.transfer.LocalReadableHandle
+import dev.drop.app.transfer.LocalWritableHandle
+import dev.drop.app.transfer.MultiLaneTransferCoordinator
+import dev.drop.app.transfer.OutgoingFileSpec
+import dev.drop.app.transfer.ResumeStore
+import dev.drop.app.transfer.TransferConfig
+import dev.drop.app.transfer.TransferProgress
+import dev.drop.app.transfer.TransferResult
+import dev.drop.discovery.BootstrapPayload
+import dev.drop.discovery.LocalNetworkUtil
+import dev.drop.protocol.ChunkHasher
+import dev.drop.transport.TcpTlsTransport
+import dev.drop.transport.TransportServer
+import java.io.File
+import java.net.InetAddress
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Pure-JVM Desktop controller powering Windows, Linux, and macOS transfers over
+ * Wi-Fi / Hotspot OR 1-click USB-C Cable Turbo using DROP's shared 6-lane TLS 1.3 engine.
+ */
+class DesktopTransferController(
+    val receiveDir: File = File(System.getProperty("user.home"), "Downloads/DROP"),
+    private val resumeDir: File = File(System.getProperty("java.io.tmpdir"), "drop-desktop-resume"),
+) {
+    val deviceName: String = runCatching {
+        InetAddress.getLocalHost().hostName.take(24).ifBlank { "DROP-PC" }
+    }.getOrDefault("DROP-PC")
+
+    private val resumeStore = ResumeStore(resumeDir)
+    private val receiverActive = AtomicBoolean(false)
+    private val transferInProgress = AtomicBoolean(false)
+    private var activeServer: TransportServer? = null
+    private var cancelFlag = AtomicBoolean(false)
+
+    data class ReceiverEndpoint(
+        val host: String,
+        val port: Int,
+        val bootstrapUri: String,
+        val fingerprintHex: String,
+        val isOffline: Boolean = false,
+        val network: DesktopNetworkInspector.NetworkSnapshot? = null,
+    )
+
+    data class ConnectedPhoneSession(
+        val deviceName: String,
+        val host: String,
+        val port: Int = UsbCBridge.USB_PORT,
+        val viaUsbC: Boolean,
+        val tlsProtocol: String,
+    )
+
+    @Volatile
+    var connectedPhone: ConnectedPhoneSession? = null
+        private set
+
+    fun clearConnectedPhone() {
+        connectedPhone = null
+    }
+
+    fun startReceiving(
+        onEndpointReady: (ReceiverEndpoint) -> Unit,
+        onStatus: (String) -> Unit,
+        onLinkInfo: (String) -> Unit = {},
+        onPeerConnected: (ConnectedPhoneSession) -> Unit = {},
+        onPeerDisconnected: (String) -> Unit = {},
+        onProgress: (TransferProgress) -> Unit,
+        onCompleted: (TransferResult) -> Unit,
+    ) {
+        stopReceiving()
+        receiverActive.set(true)
+        receiveDir.mkdirs()
+
+        Thread(
+            {
+                var ipWatcher: Thread? = null
+                try {
+                    val transport = TcpTlsTransport(requireTls13 = false)
+                    val server = runCatching { transport.bindServer(UsbCBridge.USB_PORT) }
+                        .getOrElse { transport.bindServer(0) }
+                    activeServer = server
+
+                    val fpHex = ChunkHasher.toHex(server.localFingerprintSha256)
+                    var lastKey = ""
+
+                    fun publishEndpoint(force: Boolean = false) {
+                        val snap = DesktopNetworkInspector.inspect()
+                        val host = snap.ip ?: "127.0.0.1"
+                        val key = "$host|${snap.ssid}|${snap.bandLabel}|${snap.speedMbps}"
+                        if (!force && key == lastKey) return
+                        lastKey = key
+                        val uri = BootstrapPayload(
+                            host = host,
+                            port = server.port,
+                            deviceName = deviceName,
+                            fingerprintPrefix = fpHex.take(16),
+                        ).toUriString()
+                        onEndpointReady(
+                            ReceiverEndpoint(
+                                host = host,
+                                port = server.port,
+                                bootstrapUri = uri,
+                                fingerprintHex = fpHex,
+                                isOffline = snap.isOffline,
+                                network = snap,
+                            ),
+                        )
+                        if (snap.isOffline) {
+                            onStatus("No Wi-Fi/Hotspot detected — click Switch Wi-Fi or use USB-C Turbo")
+                        } else {
+                            onStatus("Listening on $host:${server.port} · ${snap.headline()}")
+                        }
+                    }
+
+                    publishEndpoint(force = true)
+
+                    // Auto-watch network changes & paired-peer liveness every 2.5s
+                    ipWatcher = Thread(
+                        {
+                            var consecutiveMisses = 0
+                            while (receiverActive.get()) {
+                                try {
+                                    Thread.sleep(2_500L)
+                                    if (!receiverActive.get()) break
+                                    publishEndpoint(force = false)
+
+                                    val peer = connectedPhone
+                                    if (peer != null && !transferInProgress.get()) {
+                                        val alive = if (peer.viaUsbC) {
+                                            UsbCBridge.detectConnectedDevices().isNotEmpty() &&
+                                                MultiLaneTransferCoordinator.pingPeer("127.0.0.1", peer.port, connectTimeoutMs = 1_200)
+                                        } else {
+                                            val curIp = LocalNetworkUtil.findLocalIpv4Address()
+                                            curIp != null &&
+                                                MultiLaneTransferCoordinator.pingPeer(peer.host, peer.port, connectTimeoutMs = 1_200)
+                                        }
+                                        if (alive) {
+                                            consecutiveMisses = 0
+                                        } else {
+                                            consecutiveMisses++
+                                            val instantDrop = if (peer.viaUsbC) {
+                                                UsbCBridge.detectConnectedDevices().isEmpty()
+                                            } else {
+                                                LocalNetworkUtil.findLocalIpv4Address() == null
+                                            }
+                                            if (instantDrop || consecutiveMisses >= 2) {
+                                                consecutiveMisses = 0
+                                                clearConnectedPhone()
+                                                onPeerDisconnected("${peer.deviceName} disconnected — connection lost")
+                                            }
+                                        }
+                                    } else {
+                                        consecutiveMisses = 0
+                                    }
+                                } catch (_: InterruptedException) {
+                                    break
+                                } catch (_: Throwable) {
+                                    // Keep watching
+                                }
+                            }
+                        },
+                        "drop-desktop-ip-watcher",
+                    ).apply {
+                        isDaemon = true
+                        start()
+                    }
+
+                    while (receiverActive.get()) {
+                        val conn = try {
+                            server.accept()
+                        } catch (e: Throwable) {
+                            if (!receiverActive.get()) break
+                            throw e
+                        }
+                        cancelFlag = AtomicBoolean(false)
+                        val remoteHost = conn.remoteAddress
+                            .substringBeforeLast(':')
+                            .trimStart('/')
+                            .removePrefix("[")
+                            .removeSuffix("]")
+                        val isUsb = remoteHost == "127.0.0.1" || remoteHost == "::1" || remoteHost == "0:0:0:0:0:0:0:1"
+                        val modeLabel = if (isUsb) "USB-C Cable" else "Wi-Fi / Hotspot ($remoteHost)"
+
+                        conn.use { activeConn ->
+                            val coordinator = MultiLaneTransferCoordinator(
+                                config = TransferConfig(chunkSizeBytes = 2 * 1024 * 1024),
+                                resumeStore = resumeStore,
+                                maxLanes = 6,
+                            )
+                            val result = try {
+                                coordinator.receiveFiles(
+                                    server = server,
+                                    primaryConnection = activeConn,
+                                    localDeviceName = deviceName,
+                                    openTarget = { entry ->
+                                        val safeName = entry.relativePath.replace('\\', '/').substringAfterLast('/').replace("..", "_")
+                                        val outFile = File(receiveDir, safeName)
+                                        outFile.absolutePath to LocalWritableHandle(outFile, entry.sizeBytes)
+                                    },
+                                    onApprovalRequired = { peerName, _, _ ->
+                                        transferInProgress.set(true)
+                                        onLinkInfo("$modeLabel · 6L ${activeConn.tlsProtocol}")
+                                        val session = ConnectedPhoneSession(
+                                            deviceName = peerName,
+                                            host = if (isUsb) "127.0.0.1" else remoteHost,
+                                            port = UsbCBridge.USB_PORT,
+                                            viaUsbC = isUsb,
+                                            tlsProtocol = activeConn.tlsProtocol,
+                                        )
+                                        connectedPhone = session
+                                        onPeerConnected(session)
+                                        onStatus("Connected to $peerName ($modeLabel) · Receiving…")
+                                        true
+                                    },
+                                    cancelFlag = cancelFlag,
+                                    onProgress = onProgress,
+                                )
+                            } finally {
+                                transferInProgress.set(false)
+                            }
+                            if (MultiLaneTransferCoordinator.isHeartbeat(result)) {
+                                continue
+                            }
+                            onCompleted(result)
+                            if (result is TransferResult.Completed) {
+                                onStatus("Saved ${result.totalFiles} file(s) · Still connected to ${connectedPhone?.deviceName ?: "phone"} (2-way ready)")
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    if (receiverActive.get()) {
+                        onStatus("Receiver stopped: ${t.message}")
+                    }
+                } finally {
+                    receiverActive.set(false)
+                    ipWatcher?.interrupt()
+                    runCatching { activeServer?.close() }
+                    activeServer = null
+                }
+            },
+            "drop-desktop-receiver",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun sendFiles(
+        rawEndpoint: String,
+        files: List<File>,
+        viaUsbC: Boolean = false,
+        onStatus: (String) -> Unit,
+        onProgress: (TransferProgress) -> Unit,
+        onFinished: (TransferResult) -> Unit,
+    ) {
+        if (files.isEmpty()) {
+            onFinished(TransferResult.Failed("Select at least one file to send."))
+            return
+        }
+        cancelFlag = AtomicBoolean(false)
+        transferInProgress.set(true)
+        Thread(
+            {
+                try {
+                    val host: String
+                    val port: Int
+                    if (viaUsbC) {
+                        onStatus("Setting up USB-C Cable Turbo tunnel…")
+                        val (ok, msg) = UsbCBridge.enableForwardPcToPhone(UsbCBridge.USB_PORT)
+                        if (!ok) {
+                            onFinished(TransferResult.Failed(msg))
+                            return@Thread
+                        }
+                        host = "127.0.0.1"
+                        port = UsbCBridge.USB_PORT
+                    } else {
+                        val parsed = parseEndpointAllowingLocal(rawEndpoint)
+                        if (parsed == null) {
+                            onFinished(TransferResult.Failed("Enter a valid drop://v1?... link or IP:port"))
+                            return@Thread
+                        }
+                        host = parsed.first
+                        port = parsed.second
+                    }
+
+                    val specs = files.filter { it.isFile && it.canRead() }.map { f ->
+                        OutgoingFileSpec(f.name, f.length()) { LocalReadableHandle(f) }
+                    }
+                    if (specs.isEmpty()) {
+                        onFinished(TransferResult.Failed("No readable files selected."))
+                        return@Thread
+                    }
+
+                    val transport = TcpTlsTransport(requireTls13 = false)
+                    val coordinator = MultiLaneTransferCoordinator(
+                        config = TransferConfig(chunkSizeBytes = 2 * 1024 * 1024),
+                        maxLanes = 6,
+                    )
+                    onStatus("Connecting to $host:$port (${if (viaUsbC) "USB-C" else "Wi-Fi"})…")
+                    transport.connect(host, port).use { conn ->
+                        val result = coordinator.sendFiles(
+                            primaryConnection = conn,
+                            localDeviceName = deviceName,
+                            files = specs,
+                            openHelperConnection = { transport.connect(host, port, connectTimeoutMs = 4_000) },
+                            cancelFlag = cancelFlag,
+                            onLanesActivated = { lanes ->
+                                onStatus("Streaming on $lanes parallel ${conn.tlsProtocol} lanes (${if (viaUsbC) "USB-C" else host})")
+                            },
+                            onProgress = onProgress,
+                        )
+                        onFinished(result)
+                    }
+                } catch (t: Throwable) {
+                    onFinished(TransferResult.Failed(t.message ?: "Transfer failed", t))
+                } finally {
+                    transferInProgress.set(false)
+                }
+            },
+            "drop-desktop-sender",
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun cancelActiveTransfer() {
+        cancelFlag.set(true)
+    }
+
+    fun stopReceiving() {
+        receiverActive.set(false)
+        runCatching { activeServer?.close() }
+        activeServer = null
+    }
+
+    fun openReceiveFolder() {
+        receiveDir.mkdirs()
+        val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
+        val cmd = when {
+            os.contains("win") -> listOf("explorer", receiveDir.absolutePath)
+            os.contains("mac") -> listOf("open", receiveDir.absolutePath)
+            else -> listOf("xdg-open", receiveDir.absolutePath)
+        }
+        runCatching { ProcessBuilder(cmd).start() }
+    }
+
+    /** Opens the native OS Wi-Fi / Hotspot picker so the user can join their phone's 5 GHz Hotspot in 1 click. */
+    fun openOsWifiSettings(): Boolean {
+        val os = System.getProperty("os.name").orEmpty().lowercase(Locale.US)
+        val candidates: List<List<String>> = when {
+            os.contains("win") -> listOf(listOf("cmd", "/c", "start", "ms-settings:network-wifi"))
+            os.contains("mac") -> listOf(
+                listOf("open", "x-apple.systempreferences:com.apple.WiFi-Settings.extension"),
+                listOf("open", "/System/Library/PreferencePanes/Network.prefPane"),
+            )
+            else -> listOf(
+                listOf("gnome-control-center", "wifi"),
+                listOf("nm-connection-editor"),
+                listOf("systemsettings5", "kcm_networkmanagement"),
+                listOf("systemsettings", "kcm_networkmanagement"),
+            )
+        }
+        for (cmd in candidates) {
+            val ok = runCatching {
+                ProcessBuilder(cmd).start()
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    companion object {
+        fun parseEndpointAllowingLocal(raw: String): Pair<String, Int>? {
+            val trimmed = raw.trim()
+            BootstrapPayload.parse(trimmed)?.let { return it.host to it.port }
+            val colon = trimmed.lastIndexOf(':')
+            if (colon > 0 && colon < trimmed.lastIndex) {
+                val h = trimmed.substring(0, colon).trim()
+                val p = trimmed.substring(colon + 1).trim().toIntOrNull() ?: return null
+                if (h.isNotEmpty() && p in 1..65535) return h to p
+            }
+            return null
+        }
+
+        fun formatBytes(bytes: Long): String {
+            if (bytes < 0L) return "0 B"
+            val units = arrayOf("B", "KiB", "MiB", "GiB", "TiB")
+            var v = bytes.toDouble()
+            var idx = 0
+            while (v >= 1024.0 && idx < units.lastIndex) {
+                v /= 1024.0
+                idx++
+            }
+            return if (idx == 0) "$bytes B" else String.format(Locale.US, "%.2f %s", v, units[idx])
+        }
+
+        fun formatSpeed(bytesPerSec: Long): String =
+            String.format(Locale.US, "%.1f MB/s", bytesPerSec.toDouble() / (1024.0 * 1024.0))
+    }
+}
