@@ -96,4 +96,19 @@ class DiscoveryLocalTest {
         assertTrue(matrix.get(matrix.size - 4, 3))
         assertTrue(matrix.get(3, matrix.size - 4))
     }
+
+    @Test
+    fun `AUD-HIGH-04 BLE GATT sanitizer strips hotspot password while preserving host, port, fp, and ssid`() {
+        val full = "drop://v1?h=192.168.49.1&p=44589&n=GalaxyA52&fp=0123456789abcdef&w=DIRECT-XY-DROP&k=SuperSecret123"
+        val sanitized = BleAutoDiscovery.sanitizeForBleGatt(full)
+        assertTrue(!sanitized.contains("SuperSecret123"), "Hotspot password must not appear in BLE payload")
+        assertTrue(!sanitized.contains("&k="), "k= parameter must be removed")
+        val parsed = BootstrapPayload.parse(sanitized)
+        assertNotNull(parsed)
+        assertEquals("192.168.49.1", parsed!!.host)
+        assertEquals(44589, parsed.port)
+        assertEquals("0123456789abcdef", parsed.fingerprintPrefix)
+        assertEquals("DIRECT-XY-DROP", parsed.hotspotSsid)
+        assertEquals("", parsed.hotspotPassword)
+    }
 }

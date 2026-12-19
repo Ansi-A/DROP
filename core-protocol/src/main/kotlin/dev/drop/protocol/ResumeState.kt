@@ -36,6 +36,13 @@ class ChunkBitmap private constructor(
         bits[byteIdx] = (bits[byteIdx].toInt() or mask).toByte()
     }
 
+    fun clearVerified(chunkIndex: Int) {
+        if (chunkIndex !in 0 until totalChunks) return
+        val byteIdx = chunkIndex ushr 3
+        val mask = 1 shl (chunkIndex and 7)
+        bits[byteIdx] = (bits[byteIdx].toInt() and mask.inv()).toByte()
+    }
+
     fun verifiedCount(): Int {
         var count = 0
         for (i in 0 until totalChunks) {

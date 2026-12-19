@@ -12,11 +12,14 @@ import dev.drop.app.transfer.TransferResult
 import dev.drop.discovery.BootstrapPayload
 import dev.drop.discovery.LocalNetworkUtil
 import dev.drop.protocol.ChunkHasher
+import dev.drop.protocol.DropFrame
+import dev.drop.transport.SasCode
 import dev.drop.transport.TcpTlsTransport
 import dev.drop.transport.TransportServer
 import java.io.File
 import java.net.InetAddress
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -34,6 +37,7 @@ class DesktopTransferController(
     private val resumeStore = ResumeStore(resumeDir)
     private val receiverActive = AtomicBoolean(false)
     private val transferInProgress = AtomicBoolean(false)
+    private val approvedPeerFingerprints = ConcurrentHashMap.newKeySet<String>()
     private var activeServer: TransportServer? = null
     private var cancelFlag = AtomicBoolean(false)
 
@@ -60,6 +64,7 @@ class DesktopTransferController(
 
     fun clearConnectedPhone() {
         connectedPhone = null
+        approvedPeerFingerprints.clear()
     }
 
     fun startReceiving(
@@ -68,6 +73,7 @@ class DesktopTransferController(
         onLinkInfo: (String) -> Unit = {},
         onPeerConnected: (ConnectedPhoneSession) -> Unit = {},
         onPeerDisconnected: (String) -> Unit = {},
+        onApprovalPrompt: ((peerName: String, sasCode: SasCode, manifest: DropFrame.Manifest) -> Boolean)? = null,
         onProgress: (TransferProgress) -> Unit,
         onCompleted: (TransferResult) -> Unit,
     ) {
@@ -79,7 +85,8 @@ class DesktopTransferController(
             {
                 var ipWatcher: Thread? = null
                 try {
-                    val transport = TcpTlsTransport(requireTls13 = false)
+                    // AUD-MED-01: Enforce TLS 1.3 on Desktop JVM 17+
+                    val transport = TcpTlsTransport(requireTls13 = true)
                     val server = runCatching { transport.bindServer(UsbCBridge.USB_PORT) }
                         .getOrElse { transport.bindServer(0) }
                     activeServer = server
@@ -192,27 +199,50 @@ class DesktopTransferController(
                                 maxLanes = 6,
                             )
                             val result = try {
-                                var currentIsResume = false
+                                var currentTransferIdHex = ""
                                 coordinator.receiveFiles(
                                     server = server,
                                     primaryConnection = activeConn,
                                     localDeviceName = deviceName,
                                     openTarget = { entry ->
-                                        val outFile = SafeFileNaming.resolveTargetFile(
+                                        val partFile = SafeFileNaming.resolvePartFile(
                                             dir = receiveDir,
+                                            transferIdHex = currentTransferIdHex,
+                                            fileIndex = entry.fileIndex,
                                             rawName = entry.relativePath,
-                                            allowOverwrite = currentIsResume,
                                         )
-                                        outFile.absolutePath to LocalWritableHandle(outFile, entry.sizeBytes)
+                                        val handle = LocalWritableHandle(
+                                            file = partFile,
+                                            expectedSizeBytes = entry.sizeBytes,
+                                            allowedParentDir = receiveDir,
+                                            publishTargetResolver = {
+                                                SafeFileNaming.resolveTargetFile(
+                                                    dir = receiveDir,
+                                                    rawName = entry.relativePath,
+                                                    allowOverwrite = false,
+                                                )
+                                            },
+                                        )
+                                        partFile.absolutePath to handle
                                     },
-                                    onApprovalRequired = { peerName, _, manifest ->
+                                    onApprovalRequired = { peerName, sasCode, manifest ->
                                         receiveDir.mkdirs()
                                         val freeBytes = receiveDir.usableSpace
                                         if (freeBytes > 0L && manifest.totalBytes > freeBytes) {
                                             onStatus("Storage is full — need ${formatBytes(manifest.totalBytes)}, only ${formatBytes(freeBytes)} free")
                                             return@receiveFiles false
                                         }
-                                        currentIsResume = resumeStore.load(manifest.transferId) != null
+                                        val peerFpHex = ChunkHasher.toHex(activeConn.peerFingerprintSha256)
+                                        val alreadyTrusted = peerFpHex in approvedPeerFingerprints
+                                        if (!alreadyTrusted) {
+                                            val approved = onApprovalPrompt?.invoke(peerName, sasCode, manifest) ?: false
+                                            if (!approved) {
+                                                onStatus("Declined incoming transfer from $peerName")
+                                                return@receiveFiles false
+                                            }
+                                            approvedPeerFingerprints += peerFpHex
+                                        }
+                                        currentTransferIdHex = ChunkHasher.toHex(manifest.transferId)
                                         transferInProgress.set(true)
                                         onLinkInfo("$modeLabel · 6L ${activeConn.tlsProtocol}")
                                         val session = ConnectedPhoneSession(
@@ -306,7 +336,7 @@ class DesktopTransferController(
                         return@Thread
                     }
 
-                    val transport = TcpTlsTransport(requireTls13 = false)
+                    val transport = TcpTlsTransport(requireTls13 = true)
                     val coordinator = MultiLaneTransferCoordinator(
                         config = TransferConfig(chunkSizeBytes = 2 * 1024 * 1024),
                         maxLanes = 6,

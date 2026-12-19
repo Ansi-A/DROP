@@ -113,7 +113,7 @@ data class DropUiState(
     val selectedItemIds: Set<String> = emptySet(),
     val selectedFiles: List<OutgoingFileSpec> = emptyList(),
     val receivedFiles: List<ReceivedFileItem> = emptyList(),
-    val autoAcceptIncoming: Boolean = true,
+    val autoAcceptIncoming: Boolean = false,
     val isQrScannerOpen: Boolean = false,
     val discovery: DiscoveryState = DiscoveryState(),
     val pendingConnection: PendingConnectionInfo? = null,
@@ -140,6 +140,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     private val receivedRepository = ReceivedFilesRepository(appContext)
 
     private val selectedById = LinkedHashMap<String, OutgoingFileSpec>()
+    private val peerTrustPolicy = dev.drop.app.transfer.PeerTrustPolicy()
     private var activeServerFingerprintHex: String = ""
 
     // Persistent session state: keeps Direct Hotspot / 5 GHz P2P alive across multiple transfers
@@ -421,7 +422,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         pcBackchannelJob = viewModelScope.launch(Dispatchers.IO) {
             receiverSessionActive.set(true)
             try {
-                val transport = TcpTlsTransport(requireTls13 = false)
+                val transport = TcpTlsTransport(requireTls13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 val server = runCatching { transport.bindServer(LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT) }.getOrNull()
                     ?: return@launch
                 activeServer = server
@@ -439,7 +440,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             resumeStore = resumeStore,
                             maxLanes = 6,
                         )
-                        var pcBackchannelIsResume = false
+                        var pcTransferIdHex = ""
                         val result = multiLane.receiveFiles(
                             server = server,
                             primaryConnection = activeConn,
@@ -449,26 +450,53 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     appContext,
                                     entry.relativePath,
                                     entry.sizeBytes,
-                                    allowOverwrite = pcBackchannelIsResume,
+                                    transferIdHex = pcTransferIdHex,
+                                    fileIndex = entry.fileIndex,
                                 )
                                 file.absolutePath to handle
                             },
-                            onApprovalRequired = { peerName, _, manifest ->
+                            onApprovalRequired = { peerName, sasCode, manifest ->
                                 val freeBytes = appContext.filesDir.usableSpace
                                 if (freeBytes > 0L && manifest.totalBytes > freeBytes) {
                                     setStatus("Storage is full — free up space and retry")
                                     return@receiveFiles false
                                 }
-                                pcBackchannelIsResume = resumeStore.load(manifest.transferId) != null
-                                _uiState.update {
-                                    it.copy(
-                                        connectedPeerName = peerName,
-                                        isSessionConnected = true,
-                                        screen = DropScreen.TRANSFER_PROGRESS,
-                                    )
+                                val peerFpHex = dev.drop.protocol.ChunkHasher.toHex(activeConn.peerFingerprintSha256)
+                                // VAL-NEW-01: Never auto-approve based on localhost IP (127.0.0.1 / ::1).
+                                // Only trust peers whose TLS certificate fingerprint was explicitly approved in this session.
+                                val approved = if (peerTrustPolicy.isTrusted(peerFpHex, _uiState.value.autoAcceptIncoming)) {
+                                    true
+                                } else {
+                                    val deferred = CompletableDeferred<Boolean>()
+                                    approvalDeferred = deferred
+                                    _uiState.update {
+                                        it.copy(
+                                            screen = DropScreen.CONFIRM_CONNECTION,
+                                            pendingConnection = PendingConnectionInfo(
+                                                peerName = peerName,
+                                                sasCode = sasCode,
+                                                tlsProtocol = activeConn.tlsProtocol,
+                                                files = manifest.files,
+                                                totalBytes = manifest.totalBytes,
+                                                isReceiver = true,
+                                            ),
+                                        )
+                                    }
+                                    runBlocking { deferred.await() }
                                 }
-                                setStatus("Receiving from $peerName (2-way PC session)…")
-                                true
+                                if (approved) {
+                                    peerTrustPolicy.approvePeer(peerFpHex)
+                                    pcTransferIdHex = dev.drop.protocol.ChunkHasher.toHex(manifest.transferId)
+                                    _uiState.update {
+                                        it.copy(
+                                            connectedPeerName = peerName,
+                                            isSessionConnected = true,
+                                            screen = DropScreen.TRANSFER_PROGRESS,
+                                        )
+                                    }
+                                    setStatus("Receiving from $peerName (2-way PC session)…")
+                                }
+                                approved
                             },
                             cancelFlag = cancelFlag,
                             onProgress = { prog ->
@@ -807,7 +835,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isSessionConnected = true, connectedPeerName = peer.deviceName) }
                 startSessionLivenessMonitor()
 
-                val transport = TcpTlsTransport(requireTls13 = false)
+                val transport = TcpTlsTransport(requireTls13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 val transferConfig = TransferConfig(chunkSizeBytes = chunkSize)
                 val manifestPreview = DropTransferEngine(transferConfig).buildManifest(files, chunkSize)
                 val multiLane = MultiLaneTransferCoordinator(config = transferConfig, maxLanes = 6)
@@ -846,6 +874,10 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         return@launch
                     }
+
+                    // Bind this authenticated peer's TLS fingerprint to our session trust policy
+                    // so legitimate 2-way USB-C/Wi-Fi replies from this exact peer are recognized without IP trust.
+                    peerTrustPolicy.approvePeer(dev.drop.protocol.ChunkHasher.toHex(activeConn.peerFingerprintSha256))
 
                     _uiState.update {
                         it.copy(
@@ -974,7 +1006,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         activeJob = viewModelScope.launch(Dispatchers.IO) {
             receiverSessionActive.set(true)
             try {
-                val transport = TcpTlsTransport(requireTls13 = false)
+                val transport = TcpTlsTransport(requireTls13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 val server = runCatching { transport.bindServer(LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT) }
                     .getOrElse { transport.bindServer(0) }
                 activeServer = server
@@ -1029,7 +1061,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             resumeStore = resumeStore,
                             maxLanes = 6,
                         )
-                        var recvIsResume = false
+                        var recvTransferIdHex = ""
                         val result = multiLane.receiveFiles(
                             server = server,
                             primaryConnection = activeConn,
@@ -1039,7 +1071,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     appContext,
                                     entry.relativePath,
                                     entry.sizeBytes,
-                                    allowOverwrite = recvIsResume,
+                                    transferIdHex = recvTransferIdHex,
+                                    fileIndex = entry.fileIndex,
                                 )
                                 file.absolutePath to handle
                             },
@@ -1051,9 +1084,9 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     setStatus("Storage is full — free up space and retry")
                                     return@receiveFiles false
                                 }
-                                recvIsResume = resumeStore.load(manifest.transferId) != null
+                                val peerFpHex = dev.drop.protocol.ChunkHasher.toHex(activeConn.peerFingerprintSha256)
                                 _uiState.update { it.copy(connectedPeerName = peerName) }
-                                val approved = if (_uiState.value.autoAcceptIncoming) {
+                                val approved = if (peerTrustPolicy.isTrusted(peerFpHex, _uiState.value.autoAcceptIncoming)) {
                                     true
                                 } else {
                                     val deferred = CompletableDeferred<Boolean>()
@@ -1074,6 +1107,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     runBlocking { deferred.await() }
                                 }
                                 if (approved) {
+                                    peerTrustPolicy.approvePeer(peerFpHex)
+                                    recvTransferIdHex = dev.drop.protocol.ChunkHasher.toHex(manifest.transferId)
                                     DropTransferService.updateProgress(
                                         appContext,
                                         "DROP Receiving",
@@ -1225,6 +1260,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         activeConnectedPeer = null
         activeTargetHost = null
         activeSocketFactory = null
+        peerTrustPolicy.clearAll()
         discoveryCoordinator.stop()
         bleDiscovery.stopAll()
         wifiDirect5Ghz.stop()

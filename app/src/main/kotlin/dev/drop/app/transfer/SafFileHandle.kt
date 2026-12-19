@@ -1,10 +1,13 @@
 package dev.drop.app.transfer
 
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileInputStream
@@ -67,6 +70,115 @@ class SafWritableHandle(
     }
 }
 
+/**
+ * Staged Android receiver handle:
+ * 1. Writes parallel chunks into an isolated `.drop.part` staging file with full random-access
+ *    `readBackAt` support for on-disk SHA-256 resume verification (`AUD-CRIT-01`).
+ * 2. On `commitFinal()`, publishes the verified file into public `Downloads/DROP` via
+ *    `MediaStore.Downloads` on Android 10+ (API 29+) so it survives app uninstall (`AUD-MED-03`),
+ *    and atomically moves it into public `Downloads/DROP` on Android 8-9 (API 26-28).
+ */
+class AndroidStagedWritableHandle(
+    private val context: Context,
+    private val stagingDir: File,
+    private val partFile: File,
+    private val rawDisplayName: String,
+    expectedSizeBytes: Long,
+) : WritableFileHandle {
+
+    private val delegate = LocalWritableHandle(
+        file = partFile,
+        expectedSizeBytes = expectedSizeBytes,
+        allowedParentDir = stagingDir,
+    )
+
+    override val existingLengthBytes: Long get() = delegate.existingLengthBytes
+
+    override fun writeAt(offset: Long, buffer: ByteArray, length: Int) {
+        delegate.writeAt(offset, buffer, length)
+    }
+
+    override fun readBackAt(offset: Long, buffer: ByteArray, length: Int): Int =
+        delegate.readBackAt(offset, buffer, length)
+
+    override fun sync() {
+        delegate.sync()
+    }
+
+    override fun commitFinal(): String {
+        delegate.sync()
+        delegate.close()
+
+        val safeName = SafeFileNaming.sanitizeFileName(rawDisplayName)
+
+        // Android 10+ (API 29+): Publish to public Downloads/DROP via MediaStore.Downloads so files survive uninstall
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val publishedPublic = publishViaMediaStoreDownloads(safeName)
+            if (publishedPublic != null) {
+                // Also keep a clean local reference in app Downloads if public path isn't directly readable as File
+                partFile.delete()
+                return publishedPublic
+            }
+        }
+
+        // Android 8-9 (API 26-28) or fallback: atomic move to public Downloads/DROP or app Downloads
+        val targetDir = resolveBestDirectDirectory(context)
+        val finalTarget = SafeFileNaming.resolveTargetFile(targetDir, safeName, allowOverwrite = false)
+        if (!partFile.renameTo(finalTarget)) {
+            partFile.copyTo(finalTarget, overwrite = false)
+            partFile.delete()
+        }
+        return finalTarget.absolutePath
+    }
+
+    private fun publishViaMediaStoreDownloads(safeName: String): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/DROP")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = runCatching { resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }.getOrNull()
+            ?: return null
+        return try {
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(partFile).use { inp -> inp.copyTo(out, 256 * 1024) }
+            } ?: throw IllegalStateException("Unable to open MediaStore output stream")
+            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+            @Suppress("DEPRECATION")
+            val publicFile = File(
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DROP"),
+                safeName,
+            )
+            if (publicFile.exists()) publicFile.absolutePath else uri.toString()
+        } catch (_: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            null
+        }
+    }
+
+    override fun close() {
+        delegate.close()
+    }
+
+    private fun resolveBestDirectDirectory(context: Context): File {
+        @Suppress("DEPRECATION")
+        val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (publicDownloads != null) {
+            val dropDir = File(publicDownloads, "DROP")
+            if (dropDir.mkdirs() || dropDir.isDirectory) {
+                if (dropDir.canWrite()) return dropDir
+            }
+        }
+        val appDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: File(context.filesDir, "received")
+        appDir.mkdirs()
+        return appDir
+    }
+}
+
 object SafUriHelper {
 
     fun resolveOutgoingSpec(contentResolver: ContentResolver, uri: Uri): OutgoingFileSpec? {
@@ -105,35 +217,19 @@ object SafUriHelper {
         context: Context,
         relativeName: String,
         expectedSizeBytes: Long,
-        allowOverwrite: Boolean = false,
+        transferIdHex: String = "",
+        fileIndex: Int = 0,
     ): Pair<File, WritableFileHandle> {
-        val safeName = sanitizeRelativeName(relativeName)
-        val target = resolveWritableTargetFile(context, safeName, allowOverwrite)
-        target.parentFile?.mkdirs()
-        if (!target.exists()) target.createNewFile()
-        val pfd = ParcelFileDescriptor.open(
-            target,
-            ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE,
+        val stagingDir = File(context.cacheDir, "drop-staging").apply { mkdirs() }
+        val partFile = SafeFileNaming.resolvePartFile(stagingDir, transferIdHex, fileIndex, relativeName)
+        val handle = AndroidStagedWritableHandle(
+            context = context,
+            stagingDir = stagingDir,
+            partFile = partFile,
+            rawDisplayName = relativeName,
+            expectedSizeBytes = expectedSizeBytes,
         )
-        return target to SafWritableHandle(pfd)
-    }
-
-    private fun resolveWritableTargetFile(context: Context, safeName: String, allowOverwrite: Boolean): File {
-        @Suppress("DEPRECATION")
-        val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        if (publicDownloads != null) {
-            val dropDir = File(publicDownloads, "DROP")
-            val candidate = SafeFileNaming.resolveTargetFile(dropDir, safeName, allowOverwrite)
-            val created = runCatching {
-                dropDir.mkdirs()
-                if (!candidate.exists()) candidate.createNewFile()
-                candidate.canWrite()
-            }.getOrDefault(false)
-            if (created) return candidate
-        }
-        val appDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            ?: File(context.filesDir, "received")
-        return SafeFileNaming.resolveTargetFile(appDir, safeName, allowOverwrite)
+        return partFile to handle
     }
 
     fun sanitizeRelativeName(raw: String): String = SafeFileNaming.sanitizeFileName(raw)

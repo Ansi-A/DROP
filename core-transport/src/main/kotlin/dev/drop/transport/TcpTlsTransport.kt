@@ -93,10 +93,14 @@ class TcpTlsTransport(
             object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     require(!chain.isNullOrEmpty()) { "Peer presented empty client certificate chain" }
+                    // AUD-MED-01: Reject expired or not-yet-valid ephemeral certificates
+                    chain[0].checkValidity()
                 }
 
                 override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                     require(!chain.isNullOrEmpty()) { "Peer presented empty server certificate chain" }
+                    // AUD-MED-01: Reject expired or not-yet-valid ephemeral certificates
+                    chain[0].checkValidity()
                 }
 
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()

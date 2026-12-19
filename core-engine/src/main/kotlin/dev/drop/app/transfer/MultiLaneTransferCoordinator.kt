@@ -59,29 +59,40 @@ class MultiLaneTransferCoordinator(
         val workerThreads = mutableListOf<Thread>()
         val transferDone = AtomicBoolean(false)
         val output0Lock = Any()
+        val cancelFrameSent = AtomicBoolean(false)
+        val peerCancelAcked = AtomicBoolean(false)
         var cancelWatcher: Thread? = null
         try {
             val streamBufSize = config.chunkSizeBytes.coerceIn(128 * 1024, 1024 * 1024)
             val input0 = DataInputStream(BufferedInputStream(primaryConnection.inputStream, streamBufSize))
             val output0 = DataOutputStream(BufferedOutputStream(primaryConnection.outputStream, streamBufSize))
 
-            // Instant cancel watcher: atomically sends Cancel under output0Lock & unblocks all sockets
+            // VAL-NEW-02: Ordered cancel watcher — closes helper lanes first, atomically flushes
+            // DropFrame.Cancel ONCE on Lane 0, and lets the receiver drain buffered chunks and
+            // echo Cancel-ACK before primaryConnection is closed (1500ms fallback if peer is dead).
             cancelWatcher = Thread(
                 {
                     while (!transferDone.get()) {
                         if (cancelFlag.get()) {
-                            runCatching {
-                                synchronized(output0Lock) {
-                                    FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by sender"), flush = true)
+                            synchronized(helperConnections) { helperConnections.toList() }.forEach { runCatching { it.close() } }
+                            if (cancelFrameSent.compareAndSet(false, true)) {
+                                runCatching {
+                                    synchronized(output0Lock) {
+                                        FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by sender"), flush = true)
+                                    }
                                 }
                             }
-                            runCatching { Thread.sleep(60) }
-                            runCatching { primaryConnection.close() }
-                            synchronized(helperConnections) { helperConnections.toList() }.forEach { runCatching { it.close() } }
+                            val deadline = System.currentTimeMillis() + 1_500L
+                            while (!transferDone.get() && !peerCancelAcked.get() && System.currentTimeMillis() < deadline) {
+                                runCatching { Thread.sleep(20) }
+                            }
+                            if (!transferDone.get()) {
+                                runCatching { primaryConnection.close() }
+                            }
                             break
                         }
                         try {
-                            Thread.sleep(50)
+                            Thread.sleep(30)
                         } catch (_: InterruptedException) {
                             break
                         }
@@ -212,6 +223,7 @@ class MultiLaneTransferCoordinator(
                                 startMs = startMs,
                                 activeLaneCount = activeLaneCount,
                                 cancelFlag = cancelFlag,
+                                peerCancelAcked = peerCancelAcked,
                                 fatalError = fatalError,
                                 onProgress = onProgress,
                                 onChunkFrameTransform = onChunkFrameTransform,
@@ -228,11 +240,32 @@ class MultiLaneTransferCoordinator(
                 doneLatch.await()
             }
 
-            fatalError.get()?.let { return it }
             if (cancelFlag.get()) {
-                runCatching { FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by sender")) }
+                synchronized(helperConnections) { helperConnections.toList() }.forEach { runCatching { it.close() } }
+                if (cancelFrameSent.compareAndSet(false, true)) {
+                    runCatching {
+                        synchronized(output0Lock) {
+                            FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by sender"), flush = true)
+                        }
+                    }
+                }
+                // Wait for the receiver to drain buffered chunks and acknowledge Cancel (or close)
+                // so the caller's socket close never races ahead of the receiver reading DropFrame.Cancel.
+                if (!peerCancelAcked.get()) {
+                    val ackDeadline = System.currentTimeMillis() + 1_200L
+                    runCatching {
+                        while (!peerCancelAcked.get() && System.currentTimeMillis() < ackDeadline) {
+                            val reply = FrameCodec.readFrame(input0)
+                            if (reply is DropFrame.Cancel) {
+                                peerCancelAcked.set(true)
+                                break
+                            }
+                        }
+                    }
+                }
                 return TransferResult.Cancelled("Cancelled by sender")
             }
+            fatalError.get()?.let { return it }
             if (confirmedThisSession.get() < expectedToSend) {
                 return TransferResult.Failed(
                     "Incomplete transfer: confirmed ${confirmedThisSession.get()}/$expectedToSend chunks",
@@ -291,6 +324,7 @@ class MultiLaneTransferCoordinator(
         startMs: Long,
         activeLaneCount: AtomicInteger,
         cancelFlag: AtomicBoolean,
+        peerCancelAcked: AtomicBoolean,
         fatalError: AtomicReference<TransferResult?>,
         onProgress: ((TransferProgress) -> Unit)?,
         onChunkFrameTransform: ((DropFrame.ChunkData, Int) -> DropFrame.ChunkData)?,
@@ -365,6 +399,7 @@ class MultiLaneTransferCoordinator(
                             }
 
                             is DropFrame.Cancel -> {
+                                peerCancelAcked.set(true)
                                 fatalError.compareAndSet(null, TransferResult.Cancelled(response.reason))
                                 laneFailed.set(true)
                                 permits.release(windowSize)
@@ -507,6 +542,7 @@ class MultiLaneTransferCoordinator(
         val helperConnections = java.util.Collections.synchronizedList(mutableListOf<TransportConnection>())
         val remoteCancelReason = AtomicReference<String?>(null)
         val output0Lock = Any()
+        val cancelFrameSent = AtomicBoolean(false)
         var helperAcceptor: Thread? = null
         var cancelWatcher: Thread? = null
 
@@ -536,18 +572,25 @@ class MultiLaneTransferCoordinator(
                 {
                     while (!transferDone.get()) {
                         if (cancelFlag.get()) {
-                            runCatching {
-                                synchronized(output0Lock) {
-                                    FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by receiver"), flush = true)
+                            synchronized(helperConnections) { helperConnections.toList() }.forEach { runCatching { it.close() } }
+                            if (cancelFrameSent.compareAndSet(false, true)) {
+                                runCatching {
+                                    synchronized(output0Lock) {
+                                        FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by receiver"), flush = true)
+                                    }
                                 }
                             }
-                            runCatching { Thread.sleep(60) }
-                            runCatching { primaryConnection.close() }
-                            synchronized(helperConnections) { helperConnections.toList() }.forEach { runCatching { it.close() } }
+                            val deadline = System.currentTimeMillis() + 1_500L
+                            while (!transferDone.get() && System.currentTimeMillis() < deadline) {
+                                runCatching { Thread.sleep(20) }
+                            }
+                            if (!transferDone.get()) {
+                                runCatching { primaryConnection.close() }
+                            }
                             break
                         }
                         try {
-                            Thread.sleep(50)
+                            Thread.sleep(30)
                         } catch (_: InterruptedException) {
                             break
                         }
@@ -586,15 +629,44 @@ class MultiLaneTransferCoordinator(
             } else {
                 ResumeState.emptyForManifest(manifest)
             }
+            val chunkDigests = resumeStore?.loadChunkDigests(manifest.transferId) ?: HashMap()
             currentResume = resumeState
+            var currentDigests: Map<Long, ByteArray> = chunkDigests
 
             var resumedBytes = 0L
             for (entry in manifest.files) {
                 val (path, handle) = openTarget(entry)
                 openHandles[entry.fileIndex] = handle
                 savedPaths += path
-                resumedBytes += resumeState.fileBitmaps[entry.fileIndex]
-                    ?.verifiedByteCount(entry.sizeBytes, manifest.chunkSizeBytes) ?: 0L
+
+                // AUD-CRIT-01: Never blindly trust on-disk .resume bitmaps!
+                // Re-verify every claimed chunk against the actual partial file on disk + stored SHA-256 digest.
+                val bmp = resumeState.fileBitmaps[entry.fileIndex]
+                if (bmp != null && bmp.verifiedCount() > 0) {
+                    val onDiskSize = handle.existingLengthBytes
+                    if (onDiskSize in 0L until entry.sizeBytes) {
+                        // Partial file was deleted or truncated -> invalidate all claimed chunks
+                        for (c in 0 until entry.chunkCount) bmp.clearVerified(c)
+                    } else if (onDiskSize >= entry.sizeBytes) {
+                        val verifyBuf = ByteArray(manifest.chunkSizeBytes)
+                        for (c in 0 until entry.chunkCount) {
+                            if (!bmp.isChunkVerified(c)) continue
+                            val expectedHash = chunkDigests[chunkKey(entry.fileIndex, c)]
+                            if (expectedHash == null) {
+                                // No stored digest -> cannot prove on-disk bytes match; re-request chunk
+                                bmp.clearVerified(c)
+                                continue
+                            }
+                            val offset = entry.chunkOffset(c, manifest.chunkSizeBytes)
+                            val len = entry.chunkLength(c, manifest.chunkSizeBytes)
+                            val read = handle.readBackAt(offset, verifyBuf, len)
+                            if (read != len || !ChunkHasher.verifySha256(verifyBuf, 0, len, expectedHash)) {
+                                bmp.clearVerified(c)
+                            }
+                        }
+                    }
+                }
+                resumedBytes += bmp?.verifiedByteCount(entry.sizeBytes, manifest.chunkSizeBytes) ?: 0L
             }
 
             FrameCodec.writeFrame(
@@ -646,6 +718,7 @@ class MultiLaneTransferCoordinator(
                 synchronized(resumeLock) {
                     val wasAlreadyVerified = bitmap.isChunkVerified(h.chunkIndex)
                     bitmap.markVerified(h.chunkIndex)
+                    chunkDigests[chunkKey(h.fileIndex, h.chunkIndex)] = h.sha256.copyOf()
                     if (!wasAlreadyVerified) {
                         nowBytes = bytesTransferred.addAndGet(h.dataLength.toLong())
                         nowVerified = verifiedChunks.incrementAndGet()
@@ -656,6 +729,7 @@ class MultiLaneTransferCoordinator(
                     fileComplete = bitmap.isComplete()
                     if (sessionChunks % config.checkpointIntervalChunks == 0) {
                         resumeStore?.save(resumeState)
+                        resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
                     }
                 }
 
@@ -755,8 +829,17 @@ class MultiLaneTransferCoordinator(
             var primaryLaneCount = 0
             while (true) {
                 if (cancelFlag.get()) {
-                    synchronized(resumeLock) { resumeStore?.save(resumeState) }
-                    runCatching { FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by receiver")) }
+                    synchronized(resumeLock) {
+                        resumeStore?.save(resumeState)
+                        resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
+                    }
+                    if (cancelFrameSent.compareAndSet(false, true)) {
+                        runCatching {
+                            synchronized(output0Lock) {
+                                FrameCodec.writeFrame(output0, DropFrame.Cancel(1, "Cancelled by receiver"), flush = true)
+                            }
+                        }
+                    }
                     return TransferResult.Cancelled("Cancelled by receiver")
                 }
 
@@ -776,12 +859,23 @@ class MultiLaneTransferCoordinator(
 
                         val complete = synchronized(resumeLock) { resumeState.isTransferComplete() }
                         if (!complete) {
-                            synchronized(resumeLock) { resumeStore?.save(resumeState) }
+                            synchronized(resumeLock) {
+                                resumeStore?.save(resumeState)
+                                resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
+                            }
                             return TransferResult.Failed(
                                 "Transfer incomplete: verified ${verifiedChunks.get()}/$totalChunks chunks",
                             )
                         }
-                        openHandles.values.forEach { it.sync() }
+                        val publishedPaths = ArrayList<String>(manifest.files.size)
+                        for (idx in manifest.files.indices) {
+                            val entry = manifest.files[idx]
+                            val handle = openHandles[entry.fileIndex]
+                                ?: return TransferResult.Failed("Missing file handle for ${entry.relativePath}")
+                            handle.sync()
+                            val committed = handle.commitFinal()
+                            publishedPaths += committed ?: savedPaths[idx]
+                        }
                         resumeStore?.delete(manifest.transferId)
                         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                         val receivedThisSession = (bytesTransferred.get() - resumedBytes).coerceAtLeast(0L)
@@ -793,17 +887,29 @@ class MultiLaneTransferCoordinator(
                             chunksVerified = verifiedChunks.get(),
                             elapsedMs = elapsed,
                             averageBytesPerSec = (receivedThisSession * 1000L) / elapsed,
-                            savedPaths = savedPaths,
+                            savedPaths = publishedPaths,
                         )
                     }
 
                     is DropFrame.Cancel -> {
-                        synchronized(resumeLock) { resumeStore?.save(resumeState) }
+                        transferDone.set(true)
+                        synchronized(resumeLock) {
+                            resumeStore?.save(resumeState)
+                            resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
+                        }
+                        runCatching {
+                            synchronized(output0Lock) {
+                                FrameCodec.writeFrame(output0, DropFrame.Cancel(0, "Cancel acknowledged"), flush = true)
+                            }
+                        }
                         return TransferResult.Cancelled(frame.reason.ifBlank { "Cancelled by sender" })
                     }
 
                     is DropFrame.ErrorFrame -> {
-                        synchronized(resumeLock) { resumeStore?.save(resumeState) }
+                        synchronized(resumeLock) {
+                            resumeStore?.save(resumeState)
+                            resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
+                        }
                         return TransferResult.Failed(frame.message)
                     }
 
@@ -811,7 +917,11 @@ class MultiLaneTransferCoordinator(
                 }
             }
         } catch (t: Throwable) {
-            currentResume?.let { synchronized(resumeLock) { runCatching { resumeStore?.save(it) } } }
+            currentResume?.let {
+                synchronized(resumeLock) {
+                    runCatching { resumeStore?.save(it) }
+                }
+            }
             val peerCancel = remoteCancelReason.get()
             return when {
                 peerCancel != null -> TransferResult.Cancelled(peerCancel)

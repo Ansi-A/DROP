@@ -49,7 +49,12 @@ data class EphemeralTlsIdentity(
         // OID 2.5.29.15 (keyUsage)
         private val OID_KEY_USAGE = byteArrayOf(0x06, 0x03, 0x55, 0x1D, 0x0F)
 
-        fun generate(commonName: String = "DROP-P2P"): EphemeralTlsIdentity {
+        @JvmOverloads
+        fun generate(
+            commonName: String = "DROP-P2P",
+            notBeforeMs: Long = System.currentTimeMillis() - 5 * 60_000L,
+            notAfterMs: Long = System.currentTimeMillis() + 24 * 60 * 60_000L,
+        ): EphemeralTlsIdentity {
             val kpg = KeyPairGenerator.getInstance("EC")
             kpg.initialize(ECGenParameterSpec("secp256r1"), RANDOM)
             val keyPair = kpg.generateKeyPair()
@@ -57,9 +62,8 @@ data class EphemeralTlsIdentity(
             val serialBytes = ByteArray(16).also { RANDOM.nextBytes(it) }
             val serial = BigInteger(1, serialBytes).max(BigInteger.ONE)
 
-            val nowMs = System.currentTimeMillis()
-            val notBefore = Date(nowMs - 5 * 60_000L)
-            val notAfter = Date(nowMs + 24 * 60 * 60_000L)
+            val notBefore = Date(notBeforeMs)
+            val notAfter = Date(notAfterMs)
 
             val algId = derSequence(OID_ECDSA_WITH_SHA256)
             val name = buildCommonName(commonName)

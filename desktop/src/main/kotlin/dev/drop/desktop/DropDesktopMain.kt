@@ -676,6 +676,24 @@ private class DropDesktopFrame : JFrame("DROP") {
                     showWirelessView()
                 }
             },
+            onApprovalPrompt = { peerName, sasCode, manifest ->
+                var decision = false
+                SwingUtilities.invokeAndWait {
+                    val choice = JOptionPane.showConfirmDialog(
+                        this,
+                        "Incoming transfer from $peerName\n\n" +
+                            "Files: ${manifest.files.size} (${DesktopTransferController.formatBytes(manifest.totalBytes)})\n" +
+                            "SAS Pairing Code: ${sasCode.numeric}\n" +
+                            "Words: ${sasCode.formattedWords}\n\n" +
+                            "Accept this device for this session?",
+                        "Confirm DROP Connection",
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.QUESTION_MESSAGE,
+                    )
+                    decision = (choice == JOptionPane.YES_OPTION)
+                }
+                decision
+            },
             onProgress = { prog ->
                 SwingUtilities.invokeLater {
                     cardLayout.show(cardHost, "PROGRESS")

@@ -10,16 +10,23 @@ data class UsbDeviceInfo(
 
 /**
  * 1-click USB-C Cable Turbo bridge using standard Android `adb forward` / `adb reverse`.
- * Routes DROP's exact 6-lane TLS 1.3 sockets straight over the USB-C cable (100-400+ MB/s,
- * works with Wi-Fi completely turned off).
+ *
+ * - Uses separate tunnel ports (`44590` Phone->PC, `44591` PC->Phone) to prevent localhost self-loopback.
+ * - Scopes tunnel removal strictly to DROP's own ports (NEVER `--remove-all`).
+ * - Supports multi-device hosts via `-s <serial>`.
  */
 object UsbCBridge {
 
     const val USB_PORT = 44589
-    /** Phone connects to 127.0.0.1:44590 -> adb reverse -> PC's listener on 44589 (no self-loopback!). */
+
+    /** Phone connects to 127.0.0.1:44590 -> adb reverse -> PC's listener on 44589. */
     const val USB_PHONE_TO_PC_PORT = 44590
-    /** PC connects to 127.0.0.1:44591 -> adb forward -> Phone's listener on 44589 (no self-loopback!). */
+
+    /** PC connects to 127.0.0.1:44591 -> adb forward -> Phone's listener on 44589. */
     const val USB_PC_TO_PHONE_PORT = 44591
+
+    @Volatile
+    private var activeSerial: String? = null
 
     fun findAdbExecutable(): String? {
         val home = System.getProperty("user.home").orEmpty()
@@ -33,7 +40,6 @@ object UsbCBridge {
             File("/usr/local/bin/$exe"),
         )
         candidates.firstOrNull { it.exists() && it.canExecute() }?.let { return it.absolutePath }
-        // Fallback to PATH lookup
         val probe = runCommand(listOf(exe, "version"))
         return if (probe.first == 0) exe else null
     }
@@ -61,17 +67,89 @@ object UsbCBridge {
         return devices
     }
 
-    /**
-     * Enables PC -> Phone USB-C tunnel (`adb forward tcp:44591 tcp:44589`).
-     * PC connects to `127.0.0.1:44591` -> lands on Phone's port `44589` with zero collision on PC's 44589.
-     */
+    fun buildForwardCommand(
+        adb: String,
+        serial: String?,
+        localPcPort: Int = USB_PC_TO_PHONE_PORT,
+        remotePhonePort: Int = USB_PORT,
+    ): List<String> = buildList {
+        add(adb)
+        if (!serial.isNullOrBlank()) {
+            add("-s")
+            add(serial)
+        }
+        add("forward")
+        add("tcp:$localPcPort")
+        add("tcp:$remotePhonePort")
+    }
+
+    fun buildReverseCommand(
+        adb: String,
+        serial: String?,
+        remotePhonePort: Int = USB_PHONE_TO_PC_PORT,
+        localPcPort: Int = USB_PORT,
+    ): List<String> = buildList {
+        add(adb)
+        if (!serial.isNullOrBlank()) {
+            add("-s")
+            add(serial)
+        }
+        add("reverse")
+        add("tcp:$remotePhonePort")
+        add("tcp:$localPcPort")
+    }
+
+    fun buildRemoveForwardCommand(
+        adb: String,
+        serial: String?,
+        localPcPort: Int = USB_PC_TO_PHONE_PORT,
+    ): List<String> = buildList {
+        add(adb)
+        if (!serial.isNullOrBlank()) {
+            add("-s")
+            add(serial)
+        }
+        add("forward")
+        add("--remove")
+        add("tcp:$localPcPort")
+    }
+
+    fun buildRemoveReverseCommand(
+        adb: String,
+        serial: String?,
+        remotePhonePort: Int = USB_PHONE_TO_PC_PORT,
+    ): List<String> = buildList {
+        add(adb)
+        if (!serial.isNullOrBlank()) {
+            add("-s")
+            add(serial)
+        }
+        add("reverse")
+        add("--remove")
+        add("tcp:$remotePhonePort")
+    }
+
+    private fun resolveTargetSerial(adb: String, requestedSerial: String?): Pair<String?, String?> {
+        if (!requestedSerial.isNullOrBlank()) return requestedSerial to null
+        val devices = detectConnectedDevices(adb)
+        return when (devices.size) {
+            0 -> null to "No USB-C phone detected (enable USB Debugging and unlock your phone)."
+            1 -> devices[0].serial to null
+            else -> null to "Multiple ADB devices detected (${devices.joinToString { it.serial }}). Disconnect extra devices or select one."
+        }
+    }
+
     fun enableForwardPcToPhone(
         localPcPort: Int = USB_PC_TO_PHONE_PORT,
         remotePhonePort: Int = USB_PORT,
+        serial: String? = null,
         adbPath: String? = findAdbExecutable(),
     ): Pair<Boolean, String> {
         val adb = adbPath ?: return false to "ADB not found. Install Android Platform-Tools to use USB-C mode."
-        val (code, out) = runCommand(listOf(adb, "forward", "tcp:$localPcPort", "tcp:$remotePhonePort"))
+        val (targetSerial, err) = resolveTargetSerial(adb, serial)
+        if (err != null) return false to err
+        activeSerial = targetSerial
+        val (code, out) = runCommand(buildForwardCommand(adb, targetSerial, localPcPort, remotePhonePort))
         return if (code == 0) {
             true to "PC->Phone USB-C ready ($localPcPort->$remotePhonePort)"
         } else {
@@ -79,17 +157,17 @@ object UsbCBridge {
         }
     }
 
-    /**
-     * Enables Phone -> PC USB-C tunnel (`adb reverse tcp:44590 tcp:44589`).
-     * Phone connects to `127.0.0.1:44590` -> lands on PC's port `44589` with zero collision on Phone's 44589.
-     */
     fun enableReversePhoneToPc(
         remotePhonePort: Int = USB_PHONE_TO_PC_PORT,
         localPcPort: Int = USB_PORT,
+        serial: String? = null,
         adbPath: String? = findAdbExecutable(),
     ): Pair<Boolean, String> {
         val adb = adbPath ?: return false to "ADB not found. Install Android Platform-Tools to use USB-C mode."
-        val (code, out) = runCommand(listOf(adb, "reverse", "tcp:$remotePhonePort", "tcp:$localPcPort"))
+        val (targetSerial, err) = resolveTargetSerial(adb, serial)
+        if (err != null) return false to err
+        activeSerial = targetSerial
+        val (code, out) = runCommand(buildReverseCommand(adb, targetSerial, remotePhonePort, localPcPort))
         return if (code == 0) {
             true to "Phone->PC USB-C ready ($remotePhonePort->$localPcPort)"
         } else {
@@ -97,10 +175,15 @@ object UsbCBridge {
         }
     }
 
-    fun clearTunnels(adbPath: String? = findAdbExecutable()) {
+    /**
+     * AUD-HIGH-02: Removes ONLY DROP's own port mappings (`44591` forward, `44590` reverse).
+     * Never invokes `--remove-all`, preserving all unrelated developer/app ADB tunnels.
+     */
+    fun clearTunnels(serial: String? = activeSerial, adbPath: String? = findAdbExecutable()) {
         val adb = adbPath ?: return
-        runCommand(listOf(adb, "forward", "--remove-all"))
-        runCommand(listOf(adb, "reverse", "--remove-all"))
+        runCommand(buildRemoveForwardCommand(adb, serial, USB_PC_TO_PHONE_PORT))
+        runCommand(buildRemoveReverseCommand(adb, serial, USB_PHONE_TO_PC_PORT))
+        activeSerial = null
     }
 
     private fun runCommand(cmd: List<String>): Pair<Int, String> = try {

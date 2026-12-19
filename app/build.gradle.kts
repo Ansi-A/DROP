@@ -39,7 +39,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // AUD-MED-02: Never silently fall back to the public Android debug key for production release builds.
+            signingConfig = signingConfigs.findByName("release")
             buildConfigField("boolean", "BENCHMARK_ENABLED", "false")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

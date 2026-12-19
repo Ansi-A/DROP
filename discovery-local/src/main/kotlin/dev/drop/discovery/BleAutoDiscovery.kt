@@ -55,7 +55,7 @@ class BleAutoDiscovery(private val context: Context) {
     }
 
     fun updateAdvertisedBootstrapUri(uri: String) {
-        currentPayloadBytes = uri.toByteArray(StandardCharsets.UTF_8)
+        currentPayloadBytes = sanitizeForBleGatt(uri).toByteArray(StandardCharsets.UTF_8)
     }
 
     @SuppressLint("MissingPermission")
@@ -80,7 +80,7 @@ class BleAutoDiscovery(private val context: Context) {
             return false
         }
 
-        currentPayloadBytes = bootstrapUri.toByteArray(StandardCharsets.UTF_8)
+        currentPayloadBytes = sanitizeForBleGatt(bootstrapUri).toByteArray(StandardCharsets.UTF_8)
 
         val serverCallback = object : BluetoothGattServerCallback() {
             override fun onCharacteristicReadRequest(
@@ -308,6 +308,23 @@ class BleAutoDiscovery(private val context: Context) {
     }
 
     companion object {
+        /**
+         * AUD-HIGH-04: Strips the Hotspot password (`&k=...`) before exposing bootstrap info over
+         * an unauthenticated BLE GATT characteristic. Full credentials stay out-of-band in QR only.
+         */
+        fun sanitizeForBleGatt(uri: String): String {
+            val qIdx = uri.indexOf('?')
+            if (qIdx < 0) return uri
+            val prefix = uri.substring(0, qIdx + 1)
+            val filtered = uri.substring(qIdx + 1)
+                .split('&')
+                .filter { part ->
+                    val key = part.substringBefore('=').lowercase()
+                    key != "k" && part.isNotBlank()
+                }
+            return prefix + filtered.joinToString("&")
+        }
+
         val SERVICE_UUID: UUID = UUID.fromString("d40b0001-7368-4172-656e-6f7764726f70")
         val CHAR_BOOTSTRAP_UUID: UUID = UUID.fromString("d40b0002-7368-4172-656e-6f7764726f70")
         val CHAR_BAND_REQ_UUID: UUID = UUID.fromString("d40b0003-7368-4172-656e-6f7764726f70")

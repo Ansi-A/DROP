@@ -28,8 +28,39 @@ jobs:
       - name: Verify dependency hygiene & run all unit tests
         run: ./gradlew verifyHygiene test --max-workers=2
 
+      - name: Configure private Android release keystore (required on v* release tags)
+        shell: bash
+        env:
+          DROP_KEYSTORE_BASE64: ${{ secrets.DROP_KEYSTORE_BASE64 }}
+          DROP_KEYSTORE_PASSWORD: ${{ secrets.DROP_KEYSTORE_PASSWORD }}
+          DROP_KEY_ALIAS: ${{ secrets.DROP_KEY_ALIAS }}
+          DROP_KEY_PASSWORD: ${{ secrets.DROP_KEY_PASSWORD }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [[ -z "$DROP_KEYSTORE_BASE64" || -z "$DROP_KEYSTORE_PASSWORD" || -z "$DROP_KEY_ALIAS" ]]; then
+              echo "::error::Missing required Android release signing secrets (DROP_KEYSTORE_BASE64, DROP_KEYSTORE_PASSWORD, DROP_KEY_ALIAS). Refusing to publish unsigned or debug-signed production APK."
+              exit 1
+            fi
+          fi
+          if [[ -n "$DROP_KEYSTORE_BASE64" ]]; then
+            echo "$DROP_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/drop-release.jks"
+            echo "DROP_KEYSTORE_PATH=$RUNNER_TEMP/drop-release.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Android Release APK & Portable Desktop JAR
+        env:
+          DROP_KEYSTORE_PASSWORD: ${{ secrets.DROP_KEYSTORE_PASSWORD }}
+          DROP_KEY_ALIAS: ${{ secrets.DROP_KEY_ALIAS }}
+          DROP_KEY_PASSWORD: ${{ secrets.DROP_KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease :desktop:fatJar --max-workers=2
+
+      - name: Verify production APK signature via apksigner (v2/v3, non-debug)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          chmod +x scripts/verify-release-apk.sh
+          APK_FILE=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          ./scripts/verify-release-apk.sh "$APK_FILE"
 
       - name: Prepare release artifacts
         run: |

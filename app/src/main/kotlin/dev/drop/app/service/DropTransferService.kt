@@ -23,6 +23,7 @@ class DropTransferService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var foregroundStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,6 +35,8 @@ class DropTransferService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                foregroundStarted = false
+                isServiceRunning = false
                 releaseLocks()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -41,36 +44,45 @@ class DropTransferService : Service() {
             }
 
             ACTION_UPDATE -> {
-                acquireLocks()
+                acquireOrRenewLocks()
                 val title = intent.getStringExtra(EXTRA_TITLE) ?: "DROP Transfer"
                 val subtitle = intent.getStringExtra(EXTRA_SUBTITLE) ?: "Transferring…"
                 val percent = intent.getIntExtra(EXTRA_PERCENT, 0).coerceIn(0, 100)
                 val notification = buildNotification(title, subtitle, percent)
-                val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                if (!foregroundStarted) {
+                    val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    } else {
+                        0
+                    }
+                    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
+                    foregroundStarted = true
+                    isServiceRunning = true
                 } else {
-                    0
+                    getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
                 }
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
             }
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        foregroundStarted = false
+        isServiceRunning = false
         releaseLocks()
         super.onDestroy()
     }
 
-    private fun acquireLocks() {
-        if (wakeLock?.isHeld != true) {
-            runCatching {
-                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+    /** Acquires or renews WakeLock (15 min rolling window) so long multi-GB transfers never time out. */
+    private fun acquireOrRenewLocks() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (wakeLock == null) {
                 wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "drop:transfer")?.apply {
                     setReferenceCounted(false)
-                    acquire(30 * 60 * 1000L) // max 30 min safety timeout
                 }
             }
+            wakeLock?.acquire(15 * 60 * 1000L)
         }
         if (wifiLock?.isHeld != true) {
             runCatching {
@@ -144,17 +156,41 @@ class DropTransferService : Service() {
         const val EXTRA_SUBTITLE = "subtitle"
         const val EXTRA_PERCENT = "percent"
 
+        @Volatile
+        private var isServiceRunning = false
+
         fun updateProgress(context: Context, title: String, subtitle: String, percent: Int) {
+            // If already running in foreground, update notification directly without re-calling startForegroundService()
+            if (isServiceRunning) {
+                val mgr = context.getSystemService(NotificationManager::class.java)
+                if (mgr != null) {
+                    val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.stat_sys_download)
+                        .setContentTitle(title)
+                        .setContentText(subtitle)
+                        .setOngoing(true)
+                        .setOnlyAlertOnce(true)
+                        .setProgress(100, percent.coerceIn(0, 100), percent == 0)
+                        .build()
+                    runCatching { mgr.notify(NOTIFICATION_ID, notification) }
+                    return
+                }
+            }
             val intent = Intent(context, DropTransferService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_SUBTITLE, subtitle)
                 putExtra(EXTRA_PERCENT, percent)
             }
-            runCatching { context.startForegroundService(intent) }
+            try {
+                context.startForegroundService(intent)
+            } catch (e: Throwable) {
+                android.util.Log.w("DropTransferService", "Foreground service start blocked by OS: ${e.message}")
+            }
         }
 
         fun stop(context: Context) {
+            isServiceRunning = false
             val intent = Intent(context, DropTransferService::class.java).apply {
                 action = ACTION_STOP
             }

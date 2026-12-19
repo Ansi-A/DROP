@@ -43,7 +43,12 @@ class ReceivedFilesRepository(private val context: Context) {
         for (dir in receiveDirectories()) {
             if (!dir.exists() || !dir.isDirectory) continue
             dir.listFiles()?.forEach { file ->
-                if (file.isFile && file.length() > 0L && !file.name.endsWith(".tmp")) {
+                val isIncomplete = file.name.endsWith(SafeFileNaming.PART_SUFFIX) ||
+                    file.name.endsWith(".tmp") ||
+                    file.name.endsWith(".resume") ||
+                    file.name.endsWith(".digests")
+                // AUD-LOW-01: Allow legitimate 0-byte completed files; exclude incomplete .drop.part / .tmp files
+                if (file.isFile && !isIncomplete) {
                     val ext = file.extension.lowercase(Locale.US)
                     val isApk = ext == "apk"
                     val mime = if (isApk) {

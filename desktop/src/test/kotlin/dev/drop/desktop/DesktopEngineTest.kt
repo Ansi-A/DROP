@@ -1,11 +1,20 @@
 package dev.drop.desktop
 
+import dev.drop.app.transfer.DropTransferEngine
+import dev.drop.app.transfer.LocalReadableHandle
+import dev.drop.app.transfer.LocalWritableHandle
+import dev.drop.app.transfer.MultiLaneTransferCoordinator
+import dev.drop.app.transfer.OutgoingFileSpec
+import dev.drop.app.transfer.PeerTrustPolicy
 import dev.drop.app.transfer.ResumeStore
 import dev.drop.app.transfer.SafeFileNaming
+import dev.drop.app.transfer.TransferConfig
 import dev.drop.app.transfer.TransferResult
 import dev.drop.protocol.ChunkHasher
 import dev.drop.protocol.DropFrame
 import dev.drop.protocol.ProtocolConstants
+import dev.drop.protocol.ResumeState
+import dev.drop.transport.TcpTlsTransport
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -14,8 +23,10 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.nio.file.Files
 import java.util.Random
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -60,6 +71,7 @@ class DesktopEngineTest {
                     readyLatch.countDown()
                 },
                 onStatus = {},
+                onApprovalPrompt = { _, _, _ -> true },
                 onProgress = {},
                 onCompleted = { res ->
                     recvResultRef.set(res)
@@ -144,5 +156,271 @@ class DesktopEngineTest {
         ResumeStore(tempDir)
         assertFalse(stale.exists(), "Stale .resume file should be pruned")
         assertTrue(fresh.exists(), "Recent .resume file should be kept")
+    }
+
+    @Test
+    fun `AUD-HIGH-01 unknown peer is rejected when approval prompt declines and writes zero bytes`(@TempDir tempDir: File) {
+        val recvDir = File(tempDir, "received").apply { mkdirs() }
+        val resumeDir = File(tempDir, "resume").apply { mkdirs() }
+        val srcFile = File(tempDir, "unwanted.bin").apply { writeBytes(ByteArray(4096) { 7 }) }
+
+        val controller = DesktopTransferController(receiveDir = recvDir, resumeDir = resumeDir)
+        val readyLatch = CountDownLatch(1)
+        val recvLatch = CountDownLatch(1)
+        val sendLatch = CountDownLatch(1)
+        val epRef = AtomicReference<DesktopTransferController.ReceiverEndpoint?>()
+        val sendRes = AtomicReference<TransferResult?>()
+        val recvRes = AtomicReference<TransferResult?>()
+
+        try {
+            controller.startReceiving(
+                onEndpointReady = { epRef.set(it); readyLatch.countDown() },
+                onStatus = {},
+                onApprovalPrompt = { _, _, _ -> false },
+                onProgress = {},
+                onCompleted = { recvRes.set(it); recvLatch.countDown() },
+            )
+            assertTrue(readyLatch.await(10, TimeUnit.SECONDS))
+            val ep = epRef.get()!!
+
+            controller.sendFiles(
+                rawEndpoint = "127.0.0.1:${ep.port}",
+                files = listOf(srcFile),
+                viaUsbC = false,
+                onStatus = {},
+                onProgress = {},
+                onFinished = { sendRes.set(it); sendLatch.countDown() },
+            )
+            assertTrue(sendLatch.await(15, TimeUnit.SECONDS))
+            assertTrue(recvLatch.await(15, TimeUnit.SECONDS))
+            assertTrue(sendRes.get() is TransferResult.Rejected, "Expected Rejected, got ${sendRes.get()}")
+            assertTrue(recvRes.get() is TransferResult.Rejected, "Expected Rejected, got ${recvRes.get()}")
+            assertEquals(0, recvDir.listFiles()?.size ?: 0, "Declined peer must write zero files")
+        } finally {
+            controller.stopReceiving()
+        }
+    }
+
+    @Test
+    fun `AUD-HIGH-02 UsbCBridge commands scope removal to DROP ports and include -s serial`() {
+        val fwd = UsbCBridge.buildForwardCommand("adb", "SER123")
+        val rev = UsbCBridge.buildReverseCommand("adb", "SER123")
+        val rmFwd = UsbCBridge.buildRemoveForwardCommand("adb", "SER123")
+        val rmRev = UsbCBridge.buildRemoveReverseCommand("adb", "SER123")
+
+        assertEquals(listOf("adb", "-s", "SER123", "forward", "tcp:44591", "tcp:44589"), fwd)
+        assertEquals(listOf("adb", "-s", "SER123", "reverse", "tcp:44590", "tcp:44589"), rev)
+        assertEquals(listOf("adb", "-s", "SER123", "forward", "--remove", "tcp:44591"), rmFwd)
+        assertEquals(listOf("adb", "-s", "SER123", "reverse", "--remove", "tcp:44590"), rmRev)
+        assertFalse(rmFwd.contains("--remove-all"))
+        assertFalse(rmRev.contains("--remove-all"))
+    }
+
+    @Test
+    fun `AUD-LOW-02 symlink target inside receive directory is rejected`(@TempDir tempDir: File) {
+        val recvDir = File(tempDir, "recv").apply { mkdirs() }
+        val outside = File(tempDir, "outside.txt").apply { writeText("secret") }
+        val link = File(recvDir, "evil_link.txt")
+        Files.createSymbolicLink(link.toPath(), outside.toPath())
+
+        assertThrows(SecurityException::class.java) {
+            SafeFileNaming.assertSafeInsideDir(recvDir, link)
+        }
+    }
+
+    @Test
+    fun `AUD-CRIT-01 deleted or modified partial file is re-verified on resume with zero silent corruption`(@TempDir tempDir: File) {
+        val src = File(tempDir, "critical_2mb.bin").apply {
+            val bytes = ByteArray(2 * 1024 * 1024)
+            Random(2026L).nextBytes(bytes)
+            writeBytes(bytes)
+        }
+        val expectedSha = ChunkHasher.sha256(src.readBytes())
+        val dstDir = File(tempDir, "dst").apply { mkdirs() }
+        val resumeDir = File(tempDir, "resume").apply { mkdirs() }
+        val store = ResumeStore(resumeDir)
+
+        // Pre-seed stale .resume claiming chunks 0..3 are verified while the .drop.part file does NOT exist!
+        val spec = OutgoingFileSpec(src.name, src.length()) { LocalReadableHandle(src) }
+        val manifest = DropTransferEngine(TransferConfig(chunkSizeBytes = 256 * 1024)).buildManifest(listOf(spec), 256 * 1024)
+        val staleResume = ResumeState.emptyForManifest(manifest)
+        for (c in 0 until 4) staleResume.fileBitmaps[0]!!.markVerified(c)
+        store.save(staleResume)
+
+        val serverT = TcpTlsTransport(requireTls13 = true)
+        val clientT = TcpTlsTransport(requireTls13 = true)
+        val ex = Executors.newSingleThreadExecutor()
+        try {
+            serverT.bindServer(0).use { server ->
+                val tidHex = ChunkHasher.toHex(manifest.transferId)
+                val recvFuture = ex.submit<TransferResult> {
+                    server.accept().use { conn ->
+                        MultiLaneTransferCoordinator(
+                            config = TransferConfig(chunkSizeBytes = 256 * 1024),
+                            resumeStore = store,
+                            maxLanes = 2,
+                        ).receiveFiles(
+                            server = server,
+                            primaryConnection = conn,
+                            localDeviceName = "R",
+                            openTarget = { entry ->
+                                val part = SafeFileNaming.resolvePartFile(dstDir, tidHex, entry.fileIndex, entry.relativePath)
+                                val h = LocalWritableHandle(
+                                    file = part,
+                                    expectedSizeBytes = entry.sizeBytes,
+                                    allowedParentDir = dstDir,
+                                    publishTargetResolver = { SafeFileNaming.resolveTargetFile(dstDir, entry.relativePath, allowOverwrite = false) },
+                                )
+                                part.absolutePath to h
+                            },
+                            onApprovalRequired = { _, _, _ -> true },
+                        )
+                    }
+                }
+
+                val sendRes = clientT.connect("127.0.0.1", server.port).use { conn ->
+                    MultiLaneTransferCoordinator(
+                        config = TransferConfig(chunkSizeBytes = 256 * 1024),
+                        maxLanes = 2,
+                    ).sendFiles(
+                        primaryConnection = conn,
+                        localDeviceName = "S",
+                        files = listOf(spec),
+                        openHelperConnection = { clientT.connect("127.0.0.1", server.port) },
+                    )
+                }
+                val recvRes = recvFuture.get(30, TimeUnit.SECONDS)
+                assertTrue(sendRes is TransferResult.Completed, "send=$sendRes")
+                assertTrue(recvRes is TransferResult.Completed, "recv=$recvRes")
+
+                val finalFile = File(dstDir, src.name)
+                assertTrue(finalFile.exists(), "Published file must exist at final path")
+                assertArrayEquals(expectedSha, ChunkHasher.sha256(finalFile.readBytes()), "Final SHA-256 must match byte-for-byte!")
+                // Ensure no .drop.part file remains
+                assertTrue(dstDir.listFiles()?.none { it.name.endsWith(SafeFileNaming.PART_SUFFIX) } == true)
+            }
+        } finally {
+            ex.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `VAL-NEW-01 PeerTrustPolicy binds trust strictly to TLS fingerprint and never to localhost IP`() {
+        val policy = PeerTrustPolicy()
+        val fpA = ChunkHasher.toHex(dev.drop.transport.EphemeralTlsIdentity.generate("USB-PC").fingerprintSha256)
+        val fpB = ChunkHasher.toHex(dev.drop.transport.EphemeralTlsIdentity.generate("RogueLocal").fingerprintSha256)
+
+        // Unknown peers (even from 127.0.0.1 or ::1) are NOT trusted by default
+        assertFalse(policy.isTrusted(fpA, autoAcceptEnabled = false))
+        assertFalse(policy.isTrusted(fpB, autoAcceptEnabled = false))
+        assertFalse(policy.isTrusted("", autoAcceptEnabled = false))
+
+        // Approving USB-C peer's fingerprint trusts ONLY that exact fingerprint
+        policy.approvePeer(fpA)
+        assertTrue(policy.isTrusted(fpA, autoAcceptEnabled = false))
+        assertFalse(policy.isTrusted(fpB, autoAcceptEnabled = false), "Different cert cannot reuse existing approval")
+
+        // Clearing session revokes all approvals
+        policy.clearAll()
+        assertFalse(policy.isTrusted(fpA, autoAcceptEnabled = false))
+    }
+
+    @Test
+    fun `VAL-NEW-02 intentional cancel reports Cancelled on both sides while unexpected disconnect reports Failed`(@TempDir tempDir: File) {
+        val src = File(tempDir, "cancel_test.bin").apply {
+            val bytes = ByteArray(8 * 1024 * 1024)
+            Random(42L).nextBytes(bytes)
+            writeBytes(bytes)
+        }
+        val spec = OutgoingFileSpec("cancel_test.bin", src.length()) { LocalReadableHandle(src) }
+
+        // 1. Intentional cancel at 50% under 2-lane pipelining -> BOTH sides must report Cancelled, 0 published files
+        val dstCancel = File(tempDir, "dst_cancel").apply { mkdirs() }
+        val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val st1 = TcpTlsTransport(requireTls13 = true)
+        val ct1 = TcpTlsTransport(requireTls13 = true)
+        val ex = Executors.newSingleThreadExecutor()
+        try {
+            st1.bindServer(0).use { server ->
+                val rf = ex.submit<TransferResult> {
+                    server.accept().use { conn ->
+                        MultiLaneTransferCoordinator(
+                            config = TransferConfig(chunkSizeBytes = 256 * 1024),
+                            maxLanes = 2,
+                        ).receiveFiles(
+                            server = server,
+                            primaryConnection = conn,
+                            localDeviceName = "R",
+                            openTarget = { entry ->
+                                val pf = SafeFileNaming.resolvePartFile(dstCancel, "c50", entry.fileIndex, entry.relativePath)
+                                val h = LocalWritableHandle(pf, entry.sizeBytes, dstCancel) {
+                                    SafeFileNaming.resolveTargetFile(dstCancel, entry.relativePath, allowOverwrite = false)
+                                }
+                                pf.absolutePath to h
+                            },
+                            onApprovalRequired = { _, _, _ -> true },
+                            onProgress = { prog -> if ((prog.fraction * 100f).toInt() >= 50) cancelFlag.set(true) },
+                        )
+                    }
+                }
+                val sr = ct1.connect("127.0.0.1", server.port).use { conn ->
+                    MultiLaneTransferCoordinator(
+                        config = TransferConfig(chunkSizeBytes = 256 * 1024),
+                        maxLanes = 2,
+                    ).sendFiles(
+                        primaryConnection = conn,
+                        localDeviceName = "S",
+                        files = listOf(spec),
+                        openHelperConnection = { ct1.connect("127.0.0.1", server.port) },
+                        cancelFlag = cancelFlag,
+                    )
+                }
+                val rr = rf.get(15, TimeUnit.SECONDS)
+                assertTrue(sr is TransferResult.Cancelled, "Sender should be Cancelled, got $sr")
+                assertTrue(rr is TransferResult.Cancelled, "Receiver should be Cancelled, got $rr")
+                assertFalse(File(dstCancel, "cancel_test.bin").exists(), "Incomplete file must not be published")
+            }
+
+            // 2. Unexpected disconnect WITHOUT cancel -> receiver MUST report Failed (never falsely Cancelled)
+            val dstDrop = File(tempDir, "dst_drop").apply { mkdirs() }
+            st1.bindServer(0).use { server ->
+                val rf = ex.submit<TransferResult> {
+                    server.accept().use { conn ->
+                        MultiLaneTransferCoordinator(
+                            config = TransferConfig(chunkSizeBytes = 256 * 1024),
+                            maxLanes = 1,
+                        ).receiveFiles(
+                            server = server,
+                            primaryConnection = conn,
+                            localDeviceName = "R",
+                            openTarget = { entry ->
+                                val pf = SafeFileNaming.resolvePartFile(dstDrop, "drop", entry.fileIndex, entry.relativePath)
+                                val h = LocalWritableHandle(pf, entry.sizeBytes, dstDrop) {
+                                    SafeFileNaming.resolveTargetFile(dstDrop, entry.relativePath, allowOverwrite = false)
+                                }
+                                pf.absolutePath to h
+                            },
+                            onApprovalRequired = { _, _, _ -> true },
+                        )
+                    }
+                }
+                ct1.connect("127.0.0.1", server.port).use { conn ->
+                    // Send HELLO + MANIFEST then abruptly drop TCP socket without sending CANCEL
+                    val out = java.io.DataOutputStream(conn.outputStream)
+                    val inp = java.io.DataInputStream(conn.inputStream)
+                    dev.drop.protocol.FrameCodec.writeFrame(out, DropFrame.Hello(deviceName = "Abrupt"))
+                    dev.drop.protocol.FrameCodec.readFrame(inp)
+                    val m = DropTransferEngine(TransferConfig(chunkSizeBytes = 256 * 1024)).buildManifest(listOf(spec), 256 * 1024)
+                    dev.drop.protocol.FrameCodec.writeFrame(out, m)
+                    dev.drop.protocol.FrameCodec.readFrame(inp)
+                    // Abrupt close without CANCEL!
+                }
+                val rr = rf.get(15, TimeUnit.SECONDS)
+                assertTrue(rr is TransferResult.Failed, "Unexpected disconnect must report Failed, got $rr")
+                assertFalse(File(dstDrop, "cancel_test.bin").exists())
+            }
+        } finally {
+            ex.shutdownNow()
+        }
     }
 }
