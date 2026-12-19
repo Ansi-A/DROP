@@ -14,8 +14,20 @@ android {
         applicationId = "dev.drop.app"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.1"
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("DROP_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+        if (ksPath != null) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("DROP_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("DROP_KEY_ALIAS") ?: "drop"
+                keyPassword = System.getenv("DROP_KEY_PASSWORD") ?: storePassword
+            }
+        }
     }
 
     buildTypes {
@@ -27,6 +39,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             buildConfigField("boolean", "BENCHMARK_ENABLED", "false")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

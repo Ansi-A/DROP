@@ -16,6 +16,10 @@ data class UsbDeviceInfo(
 object UsbCBridge {
 
     const val USB_PORT = 44589
+    /** Phone connects to 127.0.0.1:44590 -> adb reverse -> PC's listener on 44589 (no self-loopback!). */
+    const val USB_PHONE_TO_PC_PORT = 44590
+    /** PC connects to 127.0.0.1:44591 -> adb forward -> Phone's listener on 44589 (no self-loopback!). */
+    const val USB_PC_TO_PHONE_PORT = 44591
 
     fun findAdbExecutable(): String? {
         val home = System.getProperty("user.home").orEmpty()
@@ -58,23 +62,39 @@ object UsbCBridge {
     }
 
     /**
-     * Enables PC -> Phone USB-C tunnel (`adb forward tcp:port tcp:port`).
-     * PC then connects to `127.0.0.1:port`.
+     * Enables PC -> Phone USB-C tunnel (`adb forward tcp:44591 tcp:44589`).
+     * PC connects to `127.0.0.1:44591` -> lands on Phone's port `44589` with zero collision on PC's 44589.
      */
-    fun enableForwardPcToPhone(port: Int = USB_PORT, adbPath: String? = findAdbExecutable()): Pair<Boolean, String> {
+    fun enableForwardPcToPhone(
+        localPcPort: Int = USB_PC_TO_PHONE_PORT,
+        remotePhonePort: Int = USB_PORT,
+        adbPath: String? = findAdbExecutable(),
+    ): Pair<Boolean, String> {
         val adb = adbPath ?: return false to "ADB not found. Install Android Platform-Tools to use USB-C mode."
-        val (code, out) = runCommand(listOf(adb, "forward", "tcp:$port", "tcp:$port"))
-        return if (code == 0) true to "USB-C PC->Phone tunnel active (port $port)" else false to out.ifBlank { "adb forward failed" }
+        val (code, out) = runCommand(listOf(adb, "forward", "tcp:$localPcPort", "tcp:$remotePhonePort"))
+        return if (code == 0) {
+            true to "PC->Phone USB-C ready ($localPcPort->$remotePhonePort)"
+        } else {
+            false to out.ifBlank { "adb forward failed" }
+        }
     }
 
     /**
-     * Enables Phone -> PC USB-C tunnel (`adb reverse tcp:port tcp:port`).
-     * Phone then connects to `127.0.0.1:port` (via PC USB mode) to send straight to PC.
+     * Enables Phone -> PC USB-C tunnel (`adb reverse tcp:44590 tcp:44589`).
+     * Phone connects to `127.0.0.1:44590` -> lands on PC's port `44589` with zero collision on Phone's 44589.
      */
-    fun enableReversePhoneToPc(port: Int = USB_PORT, adbPath: String? = findAdbExecutable()): Pair<Boolean, String> {
+    fun enableReversePhoneToPc(
+        remotePhonePort: Int = USB_PHONE_TO_PC_PORT,
+        localPcPort: Int = USB_PORT,
+        adbPath: String? = findAdbExecutable(),
+    ): Pair<Boolean, String> {
         val adb = adbPath ?: return false to "ADB not found. Install Android Platform-Tools to use USB-C mode."
-        val (code, out) = runCommand(listOf(adb, "reverse", "tcp:$port", "tcp:$port"))
-        return if (code == 0) true to "USB-C Phone->PC tunnel active (port $port)" else false to out.ifBlank { "adb reverse failed" }
+        val (code, out) = runCommand(listOf(adb, "reverse", "tcp:$remotePhonePort", "tcp:$localPcPort"))
+        return if (code == 0) {
+            true to "Phone->PC USB-C ready ($remotePhonePort->$localPcPort)"
+        } else {
+            false to out.ifBlank { "adb reverse failed" }
+        }
     }
 
     fun clearTunnels(adbPath: String? = findAdbExecutable()) {

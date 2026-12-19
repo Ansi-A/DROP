@@ -1,5 +1,6 @@
 package dev.drop.desktop
 
+import dev.drop.app.transfer.DropErrorTranslator
 import dev.drop.app.transfer.TransferResult
 import dev.drop.discovery.QrMatrixEncoder
 import java.awt.BorderLayout
@@ -10,6 +11,7 @@ import java.awt.Dimension
 import java.awt.FileDialog
 import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.GradientPaint
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.GridLayout
@@ -22,6 +24,7 @@ import java.awt.dnd.DropTargetDropEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.geom.Path2D
+import java.awt.image.BufferedImage
 import java.io.File
 import javax.swing.BorderFactory
 import javax.swing.Box
@@ -136,16 +139,28 @@ private class DropDesktopFrame : JFrame("DROP") {
         )
     }
 
-    // USB-C panel
+    // USB-C panel live checklist
     private val usbStatusLabel = JLabel("Plug in your Android phone via USB-C and click Connect.").apply {
         foreground = FG_WHITE
         font = Font(Font.MONOSPACED, Font.PLAIN, 12)
     }
 
+    // Actionable Error Card (shows exact problem + what to do right now)
+    private val errorCardTitle = JLabel("").apply {
+        foreground = FG_WHITE
+        font = Font(Font.MONOSPACED, Font.BOLD, 12)
+    }
+    private val errorCardBody = JLabel("").apply {
+        foreground = FG_MUTED
+        font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+    }
+    private lateinit var errorCardPanel: JPanel
+
     init {
         defaultCloseOperation = WindowConstants.EXIT_ON_CLOSE
-        minimumSize = Dimension(480, 680)
-        size = Dimension(500, 710)
+        iconImage = renderDropLogoImage(64)
+        minimumSize = Dimension(480, 700)
+        size = Dimension(510, 740)
         setLocationRelativeTo(null)
         contentPane.background = BG_BLACK
         layout = BorderLayout()
@@ -257,6 +272,29 @@ private class DropDesktopFrame : JFrame("DROP") {
         outer.add(netBanner)
         outer.add(Box.createVerticalStrut(10))
         outer.add(navRow)
+
+        errorCardPanel = JPanel(BorderLayout(10, 0)).apply {
+            background = SURFACE_HI
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(FG_WHITE, 1),
+                BorderFactory.createEmptyBorder(10, 12, 10, 10),
+            )
+            maximumSize = Dimension(Integer.MAX_VALUE, 110)
+            isVisible = false
+        }
+        val errCol = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE_HI
+        }
+        errCol.add(errorCardTitle)
+        errCol.add(Box.createVerticalStrut(4))
+        errCol.add(errorCardBody)
+        val dismissErrBtn = outlineButton("OK") { errorCardPanel.isVisible = false }
+        errorCardPanel.add(errCol, BorderLayout.CENTER)
+        errorCardPanel.add(dismissErrBtn, BorderLayout.EAST)
+
+        outer.add(Box.createVerticalStrut(8))
+        outer.add(errorCardPanel)
         return outer
     }
 
@@ -442,10 +480,11 @@ private class DropDesktopFrame : JFrame("DROP") {
         usbStatusLabel.alignmentX = LEFT_ALIGNMENT
 
         val connectBtn = primaryButton("CONNECT 2-WAY USB-C") {
+            clearErrorCard()
             val devices = UsbCBridge.detectConnectedDevices()
             val (ok1, m1) = UsbCBridge.enableForwardPcToPhone()
             val (ok2, m2) = UsbCBridge.enableReversePhoneToPc()
-            usbStatusLabel.text = "<html><body style='color:#FFFFFF;font-family:monospace'>" +
+            usbStatusLabel.text = "<html><body style='width:380px;color:#FFFFFF;font-family:monospace;font-size:11px'>" +
                 "$m1<br>$m2</body></html>"
             setStatus(if (ok1 && ok2) "USB-C 2-Way Turbo active" else "$m1 | $m2")
             if (ok1 && ok2) {
@@ -453,12 +492,14 @@ private class DropDesktopFrame : JFrame("DROP") {
                 val session = DesktopTransferController.ConnectedPhoneSession(
                     deviceName = phoneName,
                     host = "127.0.0.1",
-                    port = UsbCBridge.USB_PORT,
+                    port = UsbCBridge.USB_PC_TO_PHONE_PORT,
                     viaUsbC = true,
                     tlsProtocol = "TLSv1.3",
                 )
                 enterConnectedSession(session)
                 addSessionLog("USB-C 2-Way ready with $phoneName")
+            } else {
+                showActionableError(if (!ok1) m1 else m2, isUsbC = true)
             }
         }.apply {
             maximumSize = Dimension(440, 48)
@@ -587,6 +628,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                 SwingUtilities.invokeLater {
                     when (res) {
                         is TransferResult.Completed -> {
+                            clearErrorCard()
                             val summary = "Sent ${res.totalFiles} file(s) · ${DesktopTransferController.formatSpeed(res.averageBytesPerSec)}"
                             setStatus(summary)
                             addSessionLog("↑ $summary")
@@ -596,7 +638,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                             addSessionLog("× ${res.reason}")
                         }
                         is TransferResult.Failed -> {
-                            setStatus("Send failed: ${res.message}")
+                            showActionableError(res.message, isUsbC = peer.viaUsbC)
                             addSessionLog("× Send failed: ${res.message}")
                         }
                         else -> Unit
@@ -652,6 +694,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                     val dest = if (controller.connectedPhone != null) "SESSION" else "PAIR"
                     when (res) {
                         is TransferResult.Completed -> {
+                            clearErrorCard()
                             val summary = "Received ${res.totalFiles} file(s) · ${DesktopTransferController.formatSpeed(res.averageBytesPerSec)}"
                             setStatus(summary)
                             addSessionLog("↓ $summary")
@@ -661,7 +704,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                             addSessionLog("× ${res.reason}")
                         }
                         is TransferResult.Failed -> {
-                            setStatus("Interrupted: ${res.message}")
+                            showActionableError(res.message, isUsbC = controller.connectedPhone?.viaUsbC == true)
                             addSessionLog("× Interrupted: ${res.message}")
                         }
                         else -> Unit
@@ -672,13 +715,34 @@ private class DropDesktopFrame : JFrame("DROP") {
         )
     }
 
-    private fun refreshUsbDevices() {
-        val devices = UsbCBridge.detectConnectedDevices()
-        if (devices.isEmpty()) {
-            usbStatusLabel.text = "No USB-C phone detected (enable USB Debugging on phone)."
-        } else {
-            usbStatusLabel.text = "Ready: " + devices.joinToString { "${it.model} (${it.serial})" }
+    private fun showActionableError(rawMessage: String?, isUsbC: Boolean) {
+        val friendly = DropErrorTranslator.explain(rawMessage, isUsbC)
+        SwingUtilities.invokeLater {
+            errorCardTitle.text = friendly.title.uppercase()
+            errorCardBody.text =
+                "<html><body style='width:340px;color:#CCCCCC;font-family:monospace;font-size:10px'>" +
+                    "${friendly.reason}<br><b style='color:#FFFFFF'>Do this:</b> ${friendly.actionHint}</body></html>"
+            errorCardPanel.isVisible = true
+            statusLabel.text = friendly.formatCompact()
         }
+    }
+
+    private fun clearErrorCard() {
+        SwingUtilities.invokeLater { errorCardPanel.isVisible = false }
+    }
+
+    private fun refreshUsbDevices() {
+        val adb = UsbCBridge.findAdbExecutable()
+        val devices = UsbCBridge.detectConnectedDevices(adb)
+        val adbStatus = if (adb != null) "[OK] ADB ready" else "[MISSING] Install Android Platform-Tools (adb)"
+        val phoneStatus = if (devices.isNotEmpty()) {
+            "[OK] Phone: " + devices.joinToString { "${it.model} (${it.serial})" }
+        } else {
+            "[ACTION] Plug USB-C cable & enable USB Debugging on phone"
+        }
+        usbStatusLabel.text =
+            "<html><body style='width:380px;color:#FFFFFF;font-family:monospace;font-size:11px'>" +
+                "$adbStatus<br>$phoneStatus</body></html>"
     }
 
     private fun truncateName(name: String, maxLen: Int): String =
@@ -758,6 +822,82 @@ private class QrSwingPanel : JPanel() {
     }
 }
 
+/** Renders the official DROP sweeping-D + gradient dual-arrow logo into any Graphics2D. */
+private fun paintDropLogo(g2: Graphics2D, width: Int, height: Int, withRoundedBg: Boolean = false) {
+    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+    val s = minOf(width, height) / 108.0
+    g2.scale(s, s)
+
+    if (withRoundedBg) {
+        g2.color = BG_BLACK
+        g2.fillRoundRect(0, 0, 108, 108, 24, 24)
+    }
+
+    g2.color = FG_WHITE
+    val d = Path2D.Double().apply {
+        moveTo(29.0, 18.0)
+        curveTo(27.0, 18.0, 26.0, 20.2, 27.2, 22.0)
+        lineTo(32.5, 30.0)
+        curveTo(33.4, 31.3, 34.8, 32.0, 36.4, 32.0)
+        lineTo(54.0, 32.0)
+        curveTo(66.5, 32.0, 73.0, 41.2, 73.0, 54.0)
+        curveTo(73.0, 66.8, 66.5, 76.0, 54.0, 76.0)
+        lineTo(34.5, 76.0)
+        curveTo(32.8, 76.0, 31.3, 76.8, 30.4, 78.2)
+        lineTo(25.2, 86.0)
+        curveTo(24.0, 87.8, 25.2, 90.0, 27.4, 90.0)
+        lineTo(55.0, 90.0)
+        curveTo(76.5, 90.0, 88.0, 75.5, 88.0, 54.0)
+        curveTo(88.0, 32.5, 76.5, 18.0, 55.0, 18.0)
+        closePath()
+    }
+    g2.fill(d)
+
+    g2.paint = GradientPaint(20f, 44f, Color(0x666666), 64f, 44f, FG_WHITE)
+    val topArrow = Path2D.Double().apply {
+        moveTo(20.0, 51.5)
+        curveTo(21.8, 43.5, 26.2, 39.0, 33.0, 39.0)
+        lineTo(49.5, 39.0)
+        lineTo(49.5, 34.2)
+        curveTo(49.5, 33.0, 50.9, 32.3, 51.8, 33.1)
+        lineTo(63.2, 43.0)
+        curveTo(64.0, 43.7, 64.0, 44.9, 63.2, 45.6)
+        lineTo(51.8, 55.1)
+        curveTo(50.9, 55.9, 49.5, 55.2, 49.5, 54.0)
+        lineTo(49.5, 49.0)
+        lineTo(30.5, 49.0)
+        curveTo(26.0, 49.0, 22.8, 50.0, 20.0, 51.5)
+        closePath()
+    }
+    g2.fill(topArrow)
+
+    g2.paint = GradientPaint(67f, 64f, Color(0x666666), 22f, 64f, FG_WHITE)
+    val botArrow = Path2D.Double().apply {
+        moveTo(66.5, 57.0)
+        curveTo(64.7, 64.8, 60.2, 69.0, 53.5, 69.0)
+        lineTo(37.0, 69.0)
+        lineTo(37.0, 73.8)
+        curveTo(37.0, 75.0, 35.6, 75.7, 34.7, 74.9)
+        lineTo(23.3, 65.0)
+        curveTo(22.5, 64.3, 22.5, 63.1, 23.3, 62.4)
+        lineTo(34.7, 52.9)
+        curveTo(35.6, 52.1, 37.0, 52.8, 37.0, 54.0)
+        lineTo(37.0, 59.0)
+        lineTo(56.0, 59.0)
+        curveTo(60.5, 59.0, 63.7, 58.2, 66.5, 57.0)
+        closePath()
+    }
+    g2.fill(botArrow)
+}
+
+private fun renderDropLogoImage(sizePx: Int): BufferedImage {
+    val img = BufferedImage(sizePx, sizePx, BufferedImage.TYPE_INT_ARGB)
+    val g2 = img.createGraphics()
+    paintDropLogo(g2, sizePx, sizePx, withRoundedBg = true)
+    g2.dispose()
+    return img
+}
+
 /** Official DROP sweeping-D vector mark rendered natively in Java2D. */
 private class DropLogoPanel : JPanel() {
     init {
@@ -766,63 +906,6 @@ private class DropLogoPanel : JPanel() {
 
     override fun paintComponent(g: Graphics) {
         super.paintComponent(g)
-        val g2 = g as Graphics2D
-        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        val s = minOf(width, height) / 108.0
-        g2.scale(s, s)
-        g2.color = FG_WHITE
-
-        val d = Path2D.Double().apply {
-            moveTo(28.0, 23.0)
-            curveTo(26.0, 23.0, 25.0, 25.0, 26.0, 27.0)
-            lineTo(30.0, 33.0)
-            curveTo(31.0, 34.0, 32.0, 35.0, 34.0, 35.0)
-            lineTo(55.0, 35.0)
-            curveTo(66.0, 35.0, 72.0, 43.0, 72.0, 54.0)
-            curveTo(72.0, 65.0, 66.0, 73.0, 55.0, 73.0)
-            lineTo(32.0, 73.0)
-            curveTo(30.0, 73.0, 29.0, 74.0, 28.0, 76.0)
-            lineTo(24.0, 82.0)
-            curveTo(23.0, 84.0, 24.0, 86.0, 26.0, 86.0)
-            lineTo(56.0, 86.0)
-            curveTo(75.0, 86.0, 85.0, 73.0, 85.0, 54.0)
-            curveTo(85.0, 35.0, 75.0, 23.0, 56.0, 23.0)
-            closePath()
-        }
-        g2.fill(d)
-
-        val topArrow = Path2D.Double().apply {
-            moveTo(21.0, 51.0)
-            curveTo(23.0, 44.0, 27.0, 40.0, 33.0, 40.0)
-            lineTo(51.0, 40.0)
-            lineTo(51.0, 35.5)
-            curveTo(51.0, 34.4, 52.3, 33.8, 53.1, 34.5)
-            lineTo(63.5, 43.5)
-            curveTo(64.2, 44.1, 64.2, 45.2, 63.5, 45.8)
-            lineTo(53.1, 54.5)
-            curveTo(52.3, 55.2, 51.0, 54.6, 51.0, 53.5)
-            lineTo(51.0, 49.0)
-            lineTo(30.0, 49.0)
-            curveTo(26.0, 49.0, 23.5, 50.0, 21.0, 51.0)
-            closePath()
-        }
-        g2.fill(topArrow)
-
-        val botArrow = Path2D.Double().apply {
-            moveTo(65.0, 58.0)
-            curveTo(63.0, 64.0, 59.0, 67.0, 53.0, 67.0)
-            lineTo(35.0, 67.0)
-            lineTo(35.0, 71.5)
-            curveTo(35.0, 72.6, 33.7, 73.2, 32.9, 72.5)
-            lineTo(22.5, 63.5)
-            curveTo(21.8, 62.9, 21.8, 61.8, 22.5, 61.2)
-            lineTo(32.9, 52.5)
-            curveTo(33.7, 51.8, 35.0, 52.4, 35.0, 53.5)
-            lineTo(35.0, 58.0)
-            lineTo(56.0, 58.0)
-            curveTo(60.0, 58.0, 62.5, 57.5, 65.0, 58.0)
-            closePath()
-        }
-        g2.fill(botArrow)
+        paintDropLogo(g as Graphics2D, width, height, withRoundedBg = false)
     }
 }

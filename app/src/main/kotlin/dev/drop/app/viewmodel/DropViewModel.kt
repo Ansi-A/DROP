@@ -627,13 +627,13 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Explicit USB-C Cable Turbo mode: connect straight to localhost:44589 (adb reverse tunnel from PC)
+        // Explicit USB-C Cable Turbo mode: connect straight to localhost:44590 (adb reverse -> PC's 44589, no self-loopback!)
         if (_uiState.value.pcMode == PcTransferMode.PC_USB) {
             val usbPeer = DiscoveredPeer(
                 id = "usb-c-pc",
                 deviceName = "PC (USB-C Cable)",
                 host = "127.0.0.1",
-                port = LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT,
+                port = 44590,
                 backend = DiscoveryBackend.QR_BOOTSTRAP,
             )
             setStatus("Connecting to PC over USB-C cable (127.0.0.1:${usbPeer.port})…")
@@ -910,14 +910,18 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (t: Throwable) {
                 DropTransferService.stop(appContext)
+                val friendly = dev.drop.app.transfer.DropErrorTranslator.explain(
+                    rawMessage = t.message,
+                    isUsbC = isUsbLoopback,
+                )
                 setStatus(
-                    "Connection failed (${t.message ?: "unreachable"}) — tap Retry to resume",
+                    friendly.formatCompact(),
                     StatusAction("Retry & Resume", SystemActionKind.RETRY_CONNECT),
                 )
                 _uiState.update {
                     it.copy(
                         screen = DropScreen.TRANSFER_DONE,
-                        result = TransferResult.Failed(t.message ?: "Connection failed", t),
+                        result = TransferResult.Failed(t.message ?: friendly.title, t),
                         pendingConnection = null,
                     )
                 }

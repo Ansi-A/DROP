@@ -206,7 +206,7 @@ class DesktopTransferController(
                                         val session = ConnectedPhoneSession(
                                             deviceName = peerName,
                                             host = if (isUsb) "127.0.0.1" else remoteHost,
-                                            port = UsbCBridge.USB_PORT,
+                                            port = if (isUsb) UsbCBridge.USB_PC_TO_PHONE_PORT else UsbCBridge.USB_PORT,
                                             viaUsbC = isUsb,
                                             tlsProtocol = activeConn.tlsProtocol,
                                         )
@@ -269,13 +269,13 @@ class DesktopTransferController(
                     val port: Int
                     if (viaUsbC) {
                         onStatus("Setting up USB-C Cable Turbo tunnel…")
-                        val (ok, msg) = UsbCBridge.enableForwardPcToPhone(UsbCBridge.USB_PORT)
+                        val (ok, msg) = UsbCBridge.enableForwardPcToPhone()
                         if (!ok) {
                             onFinished(TransferResult.Failed(msg))
                             return@Thread
                         }
                         host = "127.0.0.1"
-                        port = UsbCBridge.USB_PORT
+                        port = UsbCBridge.USB_PC_TO_PHONE_PORT
                     } else {
                         val parsed = parseEndpointAllowingLocal(rawEndpoint)
                         if (parsed == null) {
