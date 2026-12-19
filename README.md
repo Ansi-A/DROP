@@ -22,7 +22,7 @@ DROP transfers files directly between devices over **Wi-Fi Direct**, **Mobile Ho
   - **2-way transfers** (Phone → PC and PC → Phone) with QR pairing, drag-and-drop send, and live link diagnostics.
   - **1-Click USB-C Cable Turbo:** Uses scoped `adb forward` / `adb reverse` tunnels (`tcp:44590` / `tcp:44591` → `44589`) to transfer directly over a USB cable — works completely offline, even in **Airplane Mode**.
 - **Resilient Multi-Lane Engine**
-  - Parallel TLS 1.3 streaming (up to 6 lanes depending on transfer size) with work-stealing and automatic lane failover.
+  - Parallel TLS 1.3 streaming (up to 4 lanes) with work-stealing and automatic lane failover.
   - Exact chunk-level resume with per-chunk SHA-256 verification and on-disk integrity checks.
   - Deterministic `Cancel` / `Cancel-ACK` handshake so both devices stop immediately without leaving corrupted files behind.
 - **Minimal Footprint**

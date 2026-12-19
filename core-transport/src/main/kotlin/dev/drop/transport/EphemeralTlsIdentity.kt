@@ -52,8 +52,8 @@ data class EphemeralTlsIdentity(
         @JvmOverloads
         fun generate(
             commonName: String = "DROP-P2P",
-            notBeforeMs: Long = System.currentTimeMillis() - 5 * 60_000L,
-            notAfterMs: Long = System.currentTimeMillis() + 24 * 60 * 60_000L,
+            notBeforeMs: Long = System.currentTimeMillis() - 24 * 60 * 60_000L,
+            notAfterMs: Long = System.currentTimeMillis() + 48 * 60 * 60_000L,
         ): EphemeralTlsIdentity {
             val kpg = KeyPairGenerator.getInstance("EC")
             kpg.initialize(ECGenParameterSpec("secp256r1"), RANDOM)

@@ -85,8 +85,8 @@ class DesktopTransferController(
             {
                 var ipWatcher: Thread? = null
                 try {
-                    // AUD-MED-01: Enforce TLS 1.3 on Desktop JVM 17+
-                    val transport = TcpTlsTransport(requireTls13 = true)
+                    // Prefer TLS 1.3 (always negotiated with Android 10+ / JVM 17+), allow TLS 1.2 for Android 8-9 peers
+                    val transport = TcpTlsTransport(requireTls13 = false)
                     val server = runCatching { transport.bindServer(UsbCBridge.USB_PORT) }
                         .getOrElse { transport.bindServer(0) }
                     activeServer = server
@@ -181,7 +181,10 @@ class DesktopTransferController(
                             server.accept()
                         } catch (e: Throwable) {
                             if (!receiverActive.get()) break
-                            throw e
+                            if (e is java.net.SocketException && e.message?.contains("closed", ignoreCase = true) == true) break
+                            // Per-client TLS handshake error (e.g. dropped socket / bad peer) — keep server listening!
+                            onStatus("Skipped failed connection attempt (${e.message ?: e.javaClass.simpleName}) · Still listening…")
+                            continue
                         }
                         cancelFlag = AtomicBoolean(false)
                         val remoteHost = conn.remoteAddress
@@ -196,7 +199,7 @@ class DesktopTransferController(
                             val coordinator = MultiLaneTransferCoordinator(
                                 config = TransferConfig(chunkSizeBytes = 2 * 1024 * 1024),
                                 resumeStore = resumeStore,
-                                maxLanes = 6,
+                                maxLanes = 4,
                             )
                             val result = try {
                                 var currentTransferIdHex = ""
@@ -244,7 +247,7 @@ class DesktopTransferController(
                                         }
                                         currentTransferIdHex = ChunkHasher.toHex(manifest.transferId)
                                         transferInProgress.set(true)
-                                        onLinkInfo("$modeLabel · 6L ${activeConn.tlsProtocol}")
+                                        onLinkInfo("$modeLabel · 4L ${activeConn.tlsProtocol}")
                                         val session = ConnectedPhoneSession(
                                             deviceName = peerName,
                                             host = if (isUsb) "127.0.0.1" else remoteHost,
@@ -336,10 +339,10 @@ class DesktopTransferController(
                         return@Thread
                     }
 
-                    val transport = TcpTlsTransport(requireTls13 = true)
+                    val transport = TcpTlsTransport(requireTls13 = false)
                     val coordinator = MultiLaneTransferCoordinator(
                         config = TransferConfig(chunkSizeBytes = 2 * 1024 * 1024),
-                        maxLanes = 6,
+                        maxLanes = 4,
                     )
                     onStatus("Connecting to $host:$port (${if (viaUsbC) "USB-C" else "Wi-Fi"})…")
                     transport.connect(host, port).use { conn ->

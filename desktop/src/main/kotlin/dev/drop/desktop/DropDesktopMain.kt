@@ -70,7 +70,7 @@ private class DropDesktopFrame : JFrame("DROP") {
     private val cardLayout = CardLayout()
     private val cardHost = JPanel(cardLayout).apply { background = BG_BLACK }
 
-    private val statusLabel = JLabel("Ready · Offline · 6L TLS 1.3 · Zero Tracking").apply {
+    private val statusLabel = JLabel("Ready · Offline · 4L TLS 1.3 · Zero Tracking").apply {
         foreground = FG_MUTED
         font = Font(Font.MONOSPACED, Font.PLAIN, 11)
     }
@@ -103,7 +103,7 @@ private class DropDesktopFrame : JFrame("DROP") {
         foreground = FG_WHITE
         font = Font(Font.MONOSPACED, Font.BOLD, 15)
     }
-    private val sessionPeerMeta = JLabel("2-Way Live · 6L TLS 1.3").apply {
+    private val sessionPeerMeta = JLabel("2-Way Live · 4L TLS 1.3").apply {
         foreground = FG_MUTED
         font = Font(Font.MONOSPACED, Font.PLAIN, 11)
     }
@@ -128,7 +128,7 @@ private class DropDesktopFrame : JFrame("DROP") {
         foreground = FG_MUTED
         font = Font(Font.MONOSPACED, Font.PLAIN, 12)
     }
-    private val progressLinkBadge = JLabel("6L TLS 1.3").apply {
+    private val progressLinkBadge = JLabel("4L TLS 1.3").apply {
         foreground = FG_WHITE
         background = SURFACE
         isOpaque = true
@@ -571,7 +571,7 @@ private class DropDesktopFrame : JFrame("DROP") {
         SwingUtilities.invokeLater {
             sessionPeerTitle.text = "CONNECTED · ${session.deviceName}"
             val linkText = if (session.viaUsbC) "USB-C Cable" else session.host
-            sessionPeerMeta.text = "$linkText · 2-Way Ready · 6L ${session.tlsProtocol}"
+            sessionPeerMeta.text = "$linkText · 2-Way Ready · 4L ${session.tlsProtocol}"
             setActiveTab(wireless = !session.viaUsbC)
             cardLayout.show(cardHost, "SESSION")
         }
@@ -606,7 +606,7 @@ private class DropDesktopFrame : JFrame("DROP") {
         progressBar.value = 0
         progressFileLabel.text = "Sending ${files.size} file(s) to ${peer.deviceName}…"
         progressBytesLabel.text = ""
-        progressLinkBadge.text = if (peer.viaUsbC) "USB-C Cable · 6L TLS 1.3" else "${peer.host} · 6L TLS 1.3"
+        progressLinkBadge.text = if (peer.viaUsbC) "USB-C Cable · 4L TLS 1.3" else "${peer.host} · 4L TLS 1.3"
 
         controller.sendFiles(
             rawEndpoint = "${peer.host}:${peer.port}",

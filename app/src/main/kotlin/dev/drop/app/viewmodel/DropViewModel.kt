@@ -431,14 +431,15 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                         server.accept()
                     } catch (e: Throwable) {
                         if (!receiverSessionActive.get()) break
-                        throw e
+                        if (e is java.net.SocketException && e.message?.contains("closed", ignoreCase = true) == true) break
+                        continue
                     }
                     cancelFlag = AtomicBoolean(false)
                     conn.use { activeConn ->
                         val multiLane = MultiLaneTransferCoordinator(
                             config = TransferConfig(chunkSizeBytes = chunkSize),
                             resumeStore = resumeStore,
-                            maxLanes = 6,
+                            maxLanes = 4,
                         )
                         var pcTransferIdHex = ""
                         val result = multiLane.receiveFiles(
@@ -838,7 +839,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 val transport = TcpTlsTransport(requireTls13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
                 val transferConfig = TransferConfig(chunkSizeBytes = chunkSize)
                 val manifestPreview = DropTransferEngine(transferConfig).buildManifest(files, chunkSize)
-                val multiLane = MultiLaneTransferCoordinator(config = transferConfig, maxLanes = 6)
+                val multiLane = MultiLaneTransferCoordinator(config = transferConfig, maxLanes = 4)
 
                 var primaryConn: dev.drop.transport.TransportConnection? = null
                 var lastErr: Throwable? = null
@@ -1040,7 +1041,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                         server.accept()
                     } catch (e: Throwable) {
                         if (!receiverSessionActive.get()) break
-                        throw e
+                        if (e is java.net.SocketException && e.message?.contains("closed", ignoreCase = true) == true) break
+                        continue
                     }
 
                     cancelFlag = AtomicBoolean(false)
@@ -1051,7 +1053,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                         targetHost = hs?.host ?: _uiState.value.discovery.localHost.orEmpty(),
                         knownFrequencyMhz = hs?.frequencyMhz ?: 0,
                     )
-                    val recvSummary = recvTelemetry.formatCompact(6, conn.tlsProtocol)
+                    val recvSummary = recvTelemetry.formatCompact(4, conn.tlsProtocol)
                     _uiState.update { it.copy(isSessionConnected = true, linkSummary = recvSummary, linkHint = recvTelemetry.hint) }
                     setStatus(recvSummary)
 
@@ -1059,7 +1061,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                         val multiLane = MultiLaneTransferCoordinator(
                             config = TransferConfig(chunkSizeBytes = chunkSize),
                             resumeStore = resumeStore,
-                            maxLanes = 6,
+                            maxLanes = 4,
                         )
                         var recvTransferIdHex = ""
                         val result = multiLane.receiveFiles(
