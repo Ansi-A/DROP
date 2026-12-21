@@ -423,4 +423,123 @@ class DesktopEngineTest {
             ex.shutdownNow()
         }
     }
+
+    @Test
+    fun `Desktop autoAcceptIncoming skips confirmation prompt only when explicitly enabled`() {
+        val dir = Files.createTempDirectory("drop-auto-accept").toFile()
+        val srcFile = File(dir, "auto.txt").apply { writeText("hello-auto-accept") }
+        val recvDir = File(dir, "recv")
+        val controller = DesktopTransferController(receiveDir = recvDir)
+        assertFalse(controller.autoAcceptIncoming, "Auto-accept must default to OFF for security")
+
+        val endpointLatch = java.util.concurrent.CountDownLatch(1)
+        val completedLatch = java.util.concurrent.CountDownLatch(1)
+        val promptCount = java.util.concurrent.atomic.AtomicInteger(0)
+        var port = 0
+
+        controller.autoAcceptIncoming = true
+        controller.startReceiving(
+            onEndpointReady = { ep ->
+                if (port == 0) {
+                    port = ep.port
+                    endpointLatch.countDown()
+                }
+            },
+            onStatus = {},
+            onApprovalPrompt = { _, _, _ ->
+                promptCount.incrementAndGet()
+                false
+            },
+            onProgress = {},
+            onCompleted = { res ->
+                if (res is TransferResult.Completed) completedLatch.countDown()
+            },
+        )
+        try {
+            assertTrue(endpointLatch.await(10, TimeUnit.SECONDS))
+            val sendLatch = java.util.concurrent.CountDownLatch(1)
+            var sendResult: TransferResult? = null
+            controller.sendFiles(
+                rawEndpoint = "127.0.0.1:$port",
+                files = listOf(srcFile),
+                onStatus = {},
+                onProgress = {},
+                onFinished = {
+                    sendResult = it
+                    sendLatch.countDown()
+                },
+            )
+            assertTrue(sendLatch.await(15, TimeUnit.SECONDS))
+            assertTrue(completedLatch.await(15, TimeUnit.SECONDS))
+            assertTrue(sendResult is TransferResult.Completed, "Expected Completed, got $sendResult")
+            assertEquals(0, promptCount.get(), "Auto-accept ON must skip confirmation dialog")
+            assertTrue(File(recvDir, "auto.txt").isFile)
+        } finally {
+            controller.stopReceiving()
+        }
+    }
+
+    @Test
+    fun `Chaos torture test covers exotic filenames, 24h stale cleanup, and instant 2-way QR pairing`() {
+        val dir = Files.createTempDirectory("drop-chaos-torture").toFile()
+
+        // 1. Windows reserved names & 250-char multi-byte UTF-8 emoji filenames stay safe <= 180 UTF-8 bytes
+        assertEquals("_CON.txt", SafeFileNaming.sanitizeFileName("CON.txt"))
+        assertEquals("_NUL", SafeFileNaming.sanitizeFileName("NUL"))
+        val longEmoji = "🔥".repeat(80) + ".mp4"
+        val sanitized = SafeFileNaming.sanitizeFileName(longEmoji)
+        assertTrue(sanitized.endsWith(".mp4"), "Extension must be preserved: $sanitized")
+        assertTrue(sanitized.toByteArray(Charsets.UTF_8).size <= 180, "UTF-8 byte length must be <= 180")
+
+        // 2. Stale 24h+ .drop.part and .resume files are cleaned up while recent files survive
+        val oldPart = File(dir, ".old.123.0.drop.part").apply { writeText("stale"); setLastModified(System.currentTimeMillis() - 30L * 3600_000L) }
+        val freshPart = File(dir, ".fresh.123.0.drop.part").apply { writeText("active") }
+        val realFile = File(dir, "important.pdf").apply { writeText("keep"); setLastModified(System.currentTimeMillis() - 48L * 3600_000L) }
+        val removed = SafeFileNaming.cleanupStalePartials(dir)
+        assertEquals(1, removed)
+        assertFalse(oldPart.exists())
+        assertTrue(freshPart.exists())
+        assertTrue(realFile.exists())
+
+        // 3. Instant 2-way QR pairing unlocks Desktop ConnectedPhoneSession without sending any dummy file
+        val recvDir = File(dir, "recv")
+        val controller = DesktopTransferController(receiveDir = recvDir)
+        val endpointLatch = java.util.concurrent.CountDownLatch(1)
+        val pairedLatch = java.util.concurrent.CountDownLatch(1)
+        var port = 0
+        var fpPrefix = ""
+        var pairedPeerName = ""
+
+        controller.startReceiving(
+            onEndpointReady = { ep ->
+                if (port == 0) {
+                    port = ep.port
+                    fpPrefix = ep.fingerprintHex.take(16)
+                    endpointLatch.countDown()
+                }
+            },
+            onStatus = {},
+            onPeerConnected = { session ->
+                pairedPeerName = session.deviceName
+                pairedLatch.countDown()
+            },
+            onProgress = {},
+            onCompleted = {},
+        )
+        try {
+            assertTrue(endpointLatch.await(10, TimeUnit.SECONDS))
+            val pairRes = MultiLaneTransferCoordinator.pairWithPeer(
+                host = "127.0.0.1",
+                port = port,
+                localDeviceName = "Galaxy-A52",
+                expectedFingerprintPrefix = fpPrefix,
+            )
+            assertTrue(pairedLatch.await(10, TimeUnit.SECONDS))
+            assertEquals("Galaxy-A52", pairedPeerName)
+            assertTrue(pairRes.remoteFingerprintHex.startsWith(fpPrefix))
+            assertTrue(controller.connectedPhone != null)
+        } finally {
+            controller.stopReceiving()
+        }
+    }
 }

@@ -3,9 +3,12 @@ package dev.drop.app.viewmodel
 import android.Manifest
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -159,6 +162,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     private var cancelFlag = AtomicBoolean(false)
     private val isTransferring = AtomicBoolean(false)
     private val isConnecting = AtomicBoolean(false)
+    private val hotspotStartInFlight = AtomicBoolean(false)
     private var approvalDeferred: CompletableDeferred<Boolean>? = null
 
     init {
@@ -169,6 +173,12 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshPermissionIndicators()
         refreshReceivedFiles()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                dev.drop.app.transfer.SafeFileNaming.cleanupStalePartials(File(appContext.filesDir, "drop-resume"))
+                dev.drop.app.transfer.SafeFileNaming.cleanupStalePartials(File(appContext.filesDir, "DROP"))
+            }
+        }
     }
 
     fun refreshPermissionIndicators() {
@@ -246,6 +256,18 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun isWifiOrHotspotActive(): Boolean = isWifiEnabled() || isHotspotActive()
 
+    private fun isUsbCableConnected(): Boolean {
+        val usbIntent = runCatching {
+            appContext.registerReceiver(null, IntentFilter("android.hardware.usb.action.USB_STATE"))
+        }.getOrNull()
+        if (usbIntent?.getBooleanExtra("connected", false) == true) return true
+        val batteryIntent = runCatching {
+            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val plugged = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        return (plugged and BatteryManager.BATTERY_PLUGGED_USB) != 0
+    }
+
     private fun setStatus(message: String, action: StatusAction? = null) {
         _uiState.update { it.copy(liveStatus = message, statusAction = action) }
     }
@@ -309,6 +331,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     fun startInstantHotspot(silentOnFail: Boolean = false, prefer5Ghz: Boolean = true) {
         val server = activeServer ?: return
         val deviceName = _uiState.value.deviceName
+        if (prefer5Ghz && _uiState.value.discovery.hotspot != null) return
         if (!isWifiEnabled()) {
             setStatus(
                 "Wi-Fi is off — tap Enable Wi-Fi to start 5 GHz Direct / Hotspot",
@@ -316,6 +339,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
+        if (!hotspotStartInFlight.compareAndSet(false, true)) return
 
         // 1. Try 5 GHz Wi-Fi Direct first (automatically downgrades to 2.4 GHz if a 2.4 GHz-only peer asks via BLE)
         setStatus(if (prefer5Ghz) "Starting 5 GHz Wi-Fi Direct…" else "Switching to 2.4 GHz Direct for peer…")
@@ -323,6 +347,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             prefer5Ghz = prefer5Ghz,
             onStatus = { msg -> setStatus(msg) },
             onStarted = { directInfo ->
+                hotspotStartInFlight.set(false)
                 discoveryCoordinator.attachHotspot(
                     deviceName = deviceName,
                     port = server.port,
@@ -345,10 +370,16 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 setStatus("${directInfo.bandLabel} ready (${directInfo.ssid}) · Waiting for sender")
             },
             onFailed = { directReason ->
+                if (_uiState.value.discovery.hotspot != null) {
+                    hotspotStartInFlight.set(false)
+                    return@create5GhzGroup
+                }
+                wifiDirect5Ghz.stop()
                 // 2. Automatic fallback to Android Local-Only Hotspot
                 setStatus("$directReason -> Falling back to Instant Offline Hotspot…")
                 hotspotManager.startReceiverHotspot(
                     onStarted = { hotspot ->
+                        hotspotStartInFlight.set(false)
                         discoveryCoordinator.attachHotspot(
                             deviceName = deviceName,
                             port = server.port,
@@ -364,6 +395,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                         setStatus("Offline Hotspot ready (${hotspot.ssid}) · Waiting for sender")
                     },
                     onFailed = { hsReason ->
+                        hotspotStartInFlight.set(false)
                         // Both 5 GHz Direct & Local-Only Hotspot failed — fall back to Wi-Fi LAN
                         discoveryCoordinator.startAdvertising(deviceName, server.port, activeServerFingerprintHex, enableLanNsd = true)
                         val lanUri = _uiState.value.discovery.bootstrapUri.orEmpty()
@@ -401,8 +433,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startSendToPcWifiFlow() {
-        startSendFlowInternal(PcTransferMode.PC_WIFI)
-        ensurePcBackchannelListener()
+        // Pair-first 2-way flow: scan Desktop QR once, unlock both Send & Receive immediately (no dummy file needed!)
+        startReceiveFromPcFlow()
     }
 
     fun startSendToPcUsbFlow() {
@@ -664,8 +696,14 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Explicit USB-C Cable Turbo mode: connect straight to localhost:44590 (adb reverse -> PC's 44589, no self-loopback!)
+        // Explicit USB-C Cable Turbo mode: enforce cable connection first before connecting to 127.0.0.1:44590
         if (_uiState.value.pcMode == PcTransferMode.PC_USB) {
+            if (!isUsbCableConnected()) {
+                val msg = "USB-C cable not connected — plug phone into your laptop with a USB-C data cable, allow USB Debugging, and click Connect on DROP Desktop."
+                _uiState.update { it.copy(errorBanner = msg) }
+                setStatus("Plug in USB-C cable first")
+                return
+            }
             val usbPeer = DiscoveredPeer(
                 id = "usb-c-pc",
                 deviceName = "PC (USB-C Cable)",
@@ -679,6 +717,22 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val isPcWifi = _uiState.value.pcMode == PcTransferMode.PC_WIFI
+        // Enforce Wi-Fi or Hotspot BEFORE entering Discovery so user never lands on a dead screen
+        if (!isWifiOrHotspotActive()) {
+            val msg = if (isPcWifi) {
+                "Hotspot / Wi-Fi is OFF — turn on Mobile Hotspot (fastest) or Wi-Fi first, then tap Send again."
+            } else {
+                "Wi-Fi is OFF — turn on Wi-Fi first so DROP can connect directly."
+            }
+            _uiState.update { it.copy(errorBanner = msg) }
+            setStatus(
+                msg,
+                if (isPcWifi) StatusAction("Open Hotspot", SystemActionKind.OPEN_HOTSPOT_SETTINGS)
+                else StatusAction("Enable Wi-Fi", SystemActionKind.ENABLE_WIFI),
+            )
+            return
+        }
+
         _uiState.update { it.copy(screen = DropScreen.DISCOVERY, isQrScannerOpen = true, errorBanner = null) }
         discoveryCoordinator.startScanning(enableLanNsd = isPcWifi)
 
@@ -759,7 +813,42 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _uiState.update { it.copy(isQrScannerOpen = false) }
+        // Instant 2-way Receive-from-PC pairing: if user is in Receive-from-PC mode, pair without sending a dummy file!
+        if (_uiState.value.role == DropRole.RECEIVER && _uiState.value.pcMode == PcTransferMode.PC_WIFI) {
+            pairWithPcForReceive(peer)
+            return
+        }
         connectToPeer(peer)
+    }
+
+    private fun pairWithPcForReceive(peer: DiscoveredPeer) {
+        viewModelScope.launch(Dispatchers.IO) {
+            setStatus("Pairing with ${peer.deviceName} (${peer.host}:${peer.port})…")
+            try {
+                val res = MultiLaneTransferCoordinator.pairWithPeer(
+                    host = peer.host,
+                    port = peer.port,
+                    localDeviceName = _uiState.value.deviceName,
+                    expectedFingerprintPrefix = peer.fingerprintPrefix,
+                )
+                peerTrustPolicy.approvePeer(res.remoteFingerprintHex)
+                activeConnectedPeer = peer.copy(deviceName = res.remoteDeviceName)
+                activeTargetHost = peer.host
+                activeSocketFactory = null
+                _uiState.update {
+                    it.copy(
+                        isSessionConnected = true,
+                        connectedPeerName = res.remoteDeviceName,
+                        errorBanner = null,
+                    )
+                }
+                setStatus("Paired with ${res.remoteDeviceName} · Receive now or tap Send Files to PC!")
+            } catch (t: Throwable) {
+                val friendly = dev.drop.app.transfer.DropErrorTranslator.explain(t.message, isUsbC = false)
+                _uiState.update { it.copy(errorBanner = "${friendly.title}: ${friendly.actionHint}") }
+                setStatus(friendly.formatCompact())
+            }
+        }
     }
 
     fun connectToPeer(peer: DiscoveredPeer) {
@@ -897,8 +986,9 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                     DropTransferService.updateProgress(appContext, "DROP Sending", "Connecting to ${peer.deviceName}", 0)
 
                     isTransferring.set(true)
+                    val pinnedPeerFp = activeConn.peerFingerprintSha256
                     val result = try {
-                        multiLane.sendFiles(
+                        var attemptRes = multiLane.sendFiles(
                             primaryConnection = activeConn,
                             localDeviceName = deviceName,
                             files = files,
@@ -934,6 +1024,53 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             },
                         )
+                        // Self-healing auto-reconnect & resume (up to 2 automatic retries on transient Wi-Fi blips)
+                        var retry = 1
+                        while (attemptRes is TransferResult.Failed && !cancelFlag.get() && retry <= 2) {
+                            setStatus("Link blip — auto-reconnecting & resuming ($retry/2)…")
+                            kotlinx.coroutines.delay(1_500L * retry)
+                            if (cancelFlag.get()) break
+                            val retryRes = runCatching {
+                                transport.connect(
+                                    host = targetHost,
+                                    port = peer.port,
+                                    baseSocketFactory = socketFactory,
+                                ).use { retryConn ->
+                                    if (!retryConn.peerFingerprintSha256.contentEquals(pinnedPeerFp)) {
+                                        return@use TransferResult.Failed("Peer TLS identity changed during reconnect.")
+                                    }
+                                    multiLane.sendFiles(
+                                        primaryConnection = retryConn,
+                                        localDeviceName = deviceName,
+                                        files = files,
+                                        openHelperConnection = {
+                                            transport.connect(
+                                                host = targetHost,
+                                                port = peer.port,
+                                                connectTimeoutMs = 4_000,
+                                                baseSocketFactory = socketFactory,
+                                            )
+                                        },
+                                        cancelFlag = cancelFlag,
+                                        onProgress = { prog ->
+                                            val pct = (prog.fraction * 100f).toInt()
+                                            DropTransferService.updateProgress(
+                                                appContext,
+                                                "Resuming ${prog.currentFileName}",
+                                                "$pct% · ${dev.drop.app.ui.Formatters.formatSpeed(prog.speedBytesPerSec)}",
+                                                pct,
+                                            )
+                                            _uiState.update {
+                                                it.copy(screen = DropScreen.TRANSFER_PROGRESS, progress = prog)
+                                            }
+                                        },
+                                    )
+                                }
+                            }.getOrElse { e -> TransferResult.Failed(e.message ?: e.javaClass.simpleName, e) }
+                            attemptRes = retryRes
+                            retry++
+                        }
+                        attemptRes
                     } finally {
                         isTransferring.set(false)
                     }
@@ -987,6 +1124,20 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startReceiveFlowInternal(forPc: Boolean) {
+        if (!isWifiOrHotspotActive()) {
+            val msg = if (forPc) {
+                "Hotspot / Wi-Fi is OFF — turn on Mobile Hotspot (fastest) or Wi-Fi first."
+            } else {
+                "Wi-Fi is OFF — turn on Wi-Fi first so DROP can start direct Receive mode."
+            }
+            _uiState.update { it.copy(errorBanner = msg) }
+            setStatus(
+                msg,
+                if (forPc) StatusAction("Open Hotspot", SystemActionKind.OPEN_HOTSPOT_SETTINGS)
+                else StatusAction("Enable Wi-Fi", SystemActionKind.ENABLE_WIFI),
+            )
+            return
+        }
         stopActiveWork()
         cancelFlag = AtomicBoolean(false)
         val chunkSize = _uiState.value.chunkSizeBytes
@@ -997,6 +1148,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 role = DropRole.RECEIVER,
                 pcMode = if (forPc) PcTransferMode.PC_WIFI else PcTransferMode.NONE,
                 screen = DropScreen.DISCOVERY,
+                isQrScannerOpen = forPc,
                 errorBanner = null,
                 result = null,
                 progress = null,

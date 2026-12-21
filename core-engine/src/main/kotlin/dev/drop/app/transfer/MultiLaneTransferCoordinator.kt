@@ -568,6 +568,17 @@ class MultiLaneTransferCoordinator(
                 return TransferResult.Cancelled(HEARTBEAT_RESULT_REASON)
             }
 
+            // Instant 2-way QR pairing handshake (no dummy file needed to unlock PC -> Phone sending)
+            if (peerHello.deviceName.startsWith(PAIR_PREFIX)) {
+                val pairedName = peerHello.deviceName.removePrefix(PAIR_PREFIX).ifBlank { "DROP Peer" }
+                FrameCodec.writeFrame(
+                    output0,
+                    DropFrame.Hello(deviceName = "$PAIR_ACK_PREFIX$localDeviceName", capabilities = localCaps),
+                    flush = true,
+                )
+                return TransferResult.Cancelled("$PAIR_RESULT_PREFIX$pairedName")
+            }
+
             cancelWatcher = Thread(
                 {
                     while (!transferDone.get()) {
@@ -957,10 +968,66 @@ class MultiLaneTransferCoordinator(
         private const val HELPER_DONE_REASON = "LANE_DONE"
         private const val PING_NAME = "__DROP_PING__"
         private const val PONG_NAME = "__DROP_PONG__"
+        private const val PAIR_PREFIX = "__DROP_PAIR__:"
+        private const val PAIR_ACK_PREFIX = "__DROP_PAIR_OK__:"
         const val HEARTBEAT_RESULT_REASON = "__DROP_HEARTBEAT__"
+        const val PAIR_RESULT_PREFIX = "__DROP_PAIRED__:"
+
+        data class PairHandshakeResult(
+            val remoteDeviceName: String,
+            val remoteFingerprintHex: String,
+            val tlsProtocol: String,
+        )
 
         fun isHeartbeat(result: TransferResult): Boolean =
             result is TransferResult.Cancelled && result.reason == HEARTBEAT_RESULT_REASON
+
+        fun extractPairedPeerName(result: TransferResult): String? =
+            if (result is TransferResult.Cancelled && result.reason.startsWith(PAIR_RESULT_PREFIX)) {
+                result.reason.removePrefix(PAIR_RESULT_PREFIX).ifBlank { "DROP Peer" }
+            } else {
+                null
+            }
+
+        /**
+         * Performs an encrypted 2-way QR pairing handshake without sending any dummy file.
+         * Verifies [expectedFingerprintPrefix] if present to prevent MITM.
+         */
+        fun pairWithPeer(
+            host: String,
+            port: Int,
+            localDeviceName: String,
+            expectedFingerprintPrefix: String = "",
+            connectTimeoutMs: Int = 5_000,
+            baseSocketFactory: javax.net.SocketFactory? = null,
+        ): PairHandshakeResult {
+            val transport = dev.drop.transport.TcpTlsTransport(requireTls13 = false)
+            return transport.connect(
+                host = host,
+                port = port,
+                connectTimeoutMs = connectTimeoutMs,
+                baseSocketFactory = baseSocketFactory,
+            ).use { conn ->
+                if (expectedFingerprintPrefix.isNotBlank() &&
+                    !dev.drop.transport.SasPairing.matchesFingerprintPrefix(expectedFingerprintPrefix, conn.peerFingerprintSha256)
+                ) {
+                    throw SecurityException("Peer TLS fingerprint did not match QR code.")
+                }
+                val out = DataOutputStream(BufferedOutputStream(conn.outputStream, 1024))
+                val inp = DataInputStream(BufferedInputStream(conn.inputStream, 1024))
+                FrameCodec.writeFrame(out, DropFrame.Hello(deviceName = "$PAIR_PREFIX$localDeviceName", capabilities = 0), flush = true)
+                val reply = FrameCodec.readFrame(inp) as? DropFrame.Hello
+                    ?: throw java.io.IOException("Peer did not acknowledge pairing handshake")
+                if (!reply.deviceName.startsWith(PAIR_ACK_PREFIX)) {
+                    throw java.io.IOException("Unexpected pairing response from peer")
+                }
+                PairHandshakeResult(
+                    remoteDeviceName = reply.deviceName.removePrefix(PAIR_ACK_PREFIX).ifBlank { "DROP Desktop" },
+                    remoteFingerprintHex = ChunkHasher.toHex(conn.peerFingerprintSha256),
+                    tlsProtocol = conn.tlsProtocol,
+                )
+            }
+        }
 
         /** Lightweight TLS liveness probe (~20ms) to detect if a paired peer closed DROP or disconnected. */
         fun pingPeer(

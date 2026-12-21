@@ -249,6 +249,7 @@ fun DropAppRoot(
                             onCloseQrScanner = onCloseQrScanner,
                             onSelectPeer = onSelectPeer,
                             onConnectBootstrap = onConnectBootstrap,
+                            onSendToPairedPc = onSendMore,
                             onBack = onReturnHome,
                         )
 
@@ -1167,6 +1168,7 @@ private fun DiscoveryScreen(
     onCloseQrScanner: () -> Unit,
     onSelectPeer: (DiscoveredPeer) -> Unit,
     onConnectBootstrap: (String) -> Unit,
+    onSendToPairedPc: () -> Unit,
     onBack: () -> Unit,
 ) {
     val discovery = state.discovery
@@ -1177,7 +1179,106 @@ private fun DiscoveryScreen(
         )
         Spacer(Modifier.height(8.dp))
 
-        if (state.role == DropRole.RECEIVER) {
+        if (state.role == DropRole.RECEIVER && state.pcMode == dev.drop.app.viewmodel.PcTransferMode.PC_WIFI) {
+            // Direct Receive-from-PC flow: scan Desktop QR once to unlock PC -> Phone drop zone immediately!
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (state.isSessionConnected) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "PAIRED · ${state.connectedPeerName ?: "PC"}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Black,
+                            )
+                            Text(
+                                text = "Drop files on DROP Desktop to receive here — or tap below to send files to your PC.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Button(
+                                onClick = onSendToPairedPc,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                            ) {
+                                Icon(DropIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("SEND FILES TO PC", fontWeight = FontWeight.Black)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "SCAN DESKTOP QR TO CONNECT (2-WAY)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (state.isQrScannerOpen) {
+                        QrCameraScannerView(
+                            onQrDetected = onConnectBootstrap,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+                    } else {
+                        Button(
+                            onClick = onOpenQrScanner,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp),
+                        ) {
+                            Icon(DropIcons.QrCode, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("SCAN DESKTOP QR", fontWeight = FontWeight.Black)
+                        }
+                    }
+                }
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-accept transfers", fontWeight = FontWeight.Medium)
+                            Text(
+                                "Save incoming files immediately without popup",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = state.autoAcceptIncoming,
+                            onCheckedChange = { onToggleAutoAccept() },
+                        )
+                    }
+                }
+            }
+        } else if (state.role == DropRole.RECEIVER) {
             val uri = discovery.bootstrapUri
             val hs = discovery.hotspot
             val clipboard = LocalClipboardManager.current

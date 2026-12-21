@@ -31,6 +31,7 @@ import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.JButton
+import javax.swing.JCheckBox
 import javax.swing.JFrame
 import javax.swing.JLabel
 import javax.swing.JList
@@ -90,12 +91,20 @@ private class DropDesktopFrame : JFrame("DROP") {
     private lateinit var wirelessTabBtn: JButton
     private lateinit var usbTabBtn: JButton
 
-    // QR Pair panel
+    // QR Pair panel & Wi-Fi pre-flight gate
     private val qrPanel = QrSwingPanel()
+    private lateinit var wifiOfflineGatePanel: JPanel
     private val recvEndpointLabel = JLabel("Starting TLS 1.3…").apply {
         foreground = FG_MUTED
         font = Font(Font.MONOSPACED, Font.PLAIN, 11)
         horizontalAlignment = SwingConstants.CENTER
+    }
+    private val autoAcceptCheck = JCheckBox("Auto-Accept incoming files (skip confirmation popup)").apply {
+        background = BG_BLACK
+        foreground = FG_MUTED
+        font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+        isFocusPainted = false
+        alignmentX = CENTER_ALIGNMENT
     }
 
     // Unified 2-Way Connected Session panel
@@ -139,10 +148,15 @@ private class DropDesktopFrame : JFrame("DROP") {
         )
     }
 
-    // USB-C panel live checklist
-    private val usbStatusLabel = JLabel("Plug in your Android phone via USB-C and click Connect.").apply {
+    // USB-C panel live pre-flight checklist & auto-poller
+    private val usbStatusLabel = JLabel("Checking USB-C cable & ADB…").apply {
         foreground = FG_WHITE
         font = Font(Font.MONOSPACED, Font.PLAIN, 12)
+    }
+    private lateinit var usbConnectBtn: JButton
+    private var onUsbTab: Boolean = false
+    private val usbPollTimer = javax.swing.Timer(2_000) {
+        if (onUsbTab) refreshUsbDevicesAsync()
     }
 
     // Actionable Error Card (shows exact problem + what to do right now)
@@ -176,8 +190,10 @@ private class DropDesktopFrame : JFrame("DROP") {
 
         startReceiverMode()
         showWirelessView()
+        usbPollTimer.start()
 
         Runtime.getRuntime().addShutdownHook(Thread {
+            usbPollTimer.stop()
             controller.stopReceiving()
             UsbCBridge.clearTunnels()
         })
@@ -256,7 +272,8 @@ private class DropDesktopFrame : JFrame("DROP") {
         // Only 2 clean mode tabs
         wirelessTabBtn = primaryButton("WI-FI / HOTSPOT") { showWirelessView() }
         usbTabBtn = outlineButton("USB-C CABLE") {
-            refreshUsbDevices()
+            onUsbTab = true
+            refreshUsbDevicesAsync()
             setActiveTab(wireless = false)
             cardLayout.show(cardHost, "USB")
         }
@@ -309,6 +326,7 @@ private class DropDesktopFrame : JFrame("DROP") {
     }
 
     private fun showWirelessView() {
+        onUsbTab = false
         setActiveTab(wireless = true)
         if (controller.connectedPhone != null) {
             cardLayout.show(cardHost, "SESSION")
@@ -330,6 +348,36 @@ private class DropDesktopFrame : JFrame("DROP") {
             alignmentX = CENTER_ALIGNMENT
         }
 
+        wifiOfflineGatePanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(FG_WHITE, 1),
+                BorderFactory.createEmptyBorder(20, 18, 20, 18),
+            )
+            maximumSize = Dimension(380, 220)
+            alignmentX = CENTER_ALIGNMENT
+            isVisible = false
+            add(JLabel("WI-FI / HOTSPOT REQUIRED").apply {
+                foreground = FG_WHITE
+                font = Font(Font.MONOSPACED, Font.BOLD, 14)
+                alignmentX = CENTER_ALIGNMENT
+            })
+            add(Box.createVerticalStrut(10))
+            add(JLabel(
+                "<html><center><body style='width:300px;color:#CCCCCC;font-family:monospace;font-size:11px'>" +
+                    "Wi-Fi is currently OFF or disconnected.<br><br>" +
+                    "1. Turn on Mobile Hotspot on your phone.<br>" +
+                    "2. Connect this PC to that Hotspot (or switch to USB-C Cable tab)." +
+                    "</body></center></html>",
+            ).apply { alignmentX = CENTER_ALIGNMENT })
+            add(Box.createVerticalStrut(14))
+            add(primaryButton("OPEN WI-FI SETTINGS") {
+                controller.openOsWifiSettings()
+                setStatus("Connect to your phone's Mobile Hotspot — QR unlocks automatically")
+            }.apply { alignmentX = CENTER_ALIGNMENT })
+        }
+
         qrPanel.apply {
             preferredSize = Dimension(250, 250)
             maximumSize = Dimension(250, 250)
@@ -337,23 +385,83 @@ private class DropDesktopFrame : JFrame("DROP") {
         }
         recvEndpointLabel.alignmentX = CENTER_ALIGNMENT
 
-        val openFolderBtn = outlineButton("Open Downloads/DROP") {
-            controller.openReceiveFolder()
-        }.apply {
-            maximumSize = Dimension(250, 40)
+        autoAcceptCheck.addActionListener {
+            controller.autoAcceptIncoming = autoAcceptCheck.isSelected
+            setStatus(
+                if (autoAcceptCheck.isSelected) "Auto-Accept ON · Incoming transfers start immediately"
+                else "Auto-Accept OFF · New devices require confirmation",
+            )
+        }
+
+        val actionRow = JPanel(GridLayout(1, 2, 10, 0)).apply {
+            background = BG_BLACK
+            maximumSize = Dimension(340, 40)
             alignmentX = CENTER_ALIGNMENT
         }
+        actionRow.add(outlineButton("Connect to PC") { promptAndPairAnotherPc() })
+        actionRow.add(outlineButton("Open Downloads/DROP") { controller.openReceiveFolder() })
 
         panel.add(Box.createVerticalStrut(6))
         panel.add(hint)
-        panel.add(Box.createVerticalStrut(16))
-        panel.add(qrPanel)
         panel.add(Box.createVerticalStrut(14))
+        panel.add(wifiOfflineGatePanel)
+        panel.add(qrPanel)
+        panel.add(Box.createVerticalStrut(12))
         panel.add(recvEndpointLabel)
-        panel.add(Box.createVerticalStrut(20))
-        panel.add(openFolderBtn)
+        panel.add(Box.createVerticalStrut(12))
+        panel.add(autoAcceptCheck)
+        panel.add(Box.createVerticalStrut(14))
+        panel.add(actionRow)
         panel.add(Box.createVerticalGlue())
         return panel
+    }
+
+    private fun promptAndPairAnotherPc() {
+        val raw = JOptionPane.showInputDialog(
+            this,
+            "Enter the other PC's IP address (shown under its QR code)\nExample: 192.168.1.12 or 192.168.1.12:44589",
+            "Connect to Another PC (2-Way)",
+            JOptionPane.PLAIN_MESSAGE,
+        )?.trim() ?: return
+        if (raw.isEmpty()) return
+
+        val normalized = if (':' in raw || raw.startsWith("drop://", ignoreCase = true)) raw else "$raw:${UsbCBridge.USB_PORT}"
+        val parsed = DesktopTransferController.parseEndpointAllowingLocal(normalized)
+        if (parsed == null) {
+            showActionableError("Invalid PC address: $raw. Enter IP like 192.168.1.12", isUsbC = false)
+            return
+        }
+        val (host, port) = parsed
+        clearErrorCard()
+        setStatus("Pairing with PC $host:$port…")
+        Thread(
+            {
+                try {
+                    val res = dev.drop.app.transfer.MultiLaneTransferCoordinator.pairWithPeer(
+                        host = host,
+                        port = port,
+                        localDeviceName = controller.deviceName,
+                    )
+                    val session = DesktopTransferController.ConnectedPhoneSession(
+                        deviceName = res.remoteDeviceName,
+                        host = host,
+                        port = port,
+                        viaUsbC = false,
+                        tlsProtocol = res.tlsProtocol,
+                    )
+                    controller.setPairedPeer(session, res.remoteFingerprintHex)
+                    enterConnectedSession(session)
+                    setStatus("Connected to PC ${res.remoteDeviceName} ($host:$port) · 2-Way ready!")
+                    addSessionLog("PC-to-PC 2-Way paired with ${res.remoteDeviceName}")
+                } catch (t: Throwable) {
+                    showActionableError(t.message ?: "Could not connect to PC $host:$port", isUsbC = false)
+                }
+            },
+            "drop-pc-to-pc-pair",
+        ).apply {
+            isDaemon = true
+            start()
+        }
     }
 
     /** Clean, intuitive 2-Way Connected Session: drop or click to send to Phone, receive live automatically. */
@@ -479,15 +587,21 @@ private class DropDesktopFrame : JFrame("DROP") {
 
         usbStatusLabel.alignmentX = LEFT_ALIGNMENT
 
-        val connectBtn = primaryButton("CONNECT 2-WAY USB-C") {
+        usbConnectBtn = primaryButton("CONNECT 2-WAY USB-C") {
             clearErrorCard()
             val devices = UsbCBridge.detectConnectedDevices()
+            if (devices.isEmpty()) {
+                refreshUsbDevicesAsync()
+                showActionableError("No authorized USB-C Android phone detected. Plug in cable and allow USB Debugging.", isUsbC = true)
+                return@primaryButton
+            }
             val (ok1, m1) = UsbCBridge.enableForwardPcToPhone()
             val (ok2, m2) = UsbCBridge.enableReversePhoneToPc()
             usbStatusLabel.text = "<html><body style='width:380px;color:#FFFFFF;font-family:monospace;font-size:11px'>" +
                 "$m1<br>$m2</body></html>"
             setStatus(if (ok1 && ok2) "USB-C 2-Way Turbo active" else "$m1 | $m2")
             if (ok1 && ok2) {
+                onUsbTab = false
                 val phoneName = devices.firstOrNull()?.model ?: "USB-C Phone"
                 val session = DesktopTransferController.ConnectedPhoneSession(
                     deviceName = phoneName,
@@ -504,9 +618,10 @@ private class DropDesktopFrame : JFrame("DROP") {
         }.apply {
             maximumSize = Dimension(440, 48)
             alignmentX = LEFT_ALIGNMENT
+            isEnabled = false
         }
 
-        val detectBtn = outlineButton("Re-scan USB-C") { refreshUsbDevices() }.apply {
+        val detectBtn = outlineButton("Re-scan USB-C") { refreshUsbDevicesAsync() }.apply {
             maximumSize = Dimension(440, 42)
             alignmentX = LEFT_ALIGNMENT
         }
@@ -517,7 +632,7 @@ private class DropDesktopFrame : JFrame("DROP") {
         panel.add(Box.createVerticalStrut(20))
         panel.add(usbStatusLabel)
         panel.add(Box.createVerticalStrut(20))
-        panel.add(connectBtn)
+        panel.add(usbConnectBtn)
         panel.add(Box.createVerticalStrut(10))
         panel.add(detectBtn)
         panel.add(Box.createVerticalGlue())
@@ -653,8 +768,13 @@ private class DropDesktopFrame : JFrame("DROP") {
         controller.startReceiving(
             onEndpointReady = { ep ->
                 SwingUtilities.invokeLater {
-                    qrPanel.setPayload(ep.bootstrapUri)
-                    recvEndpointLabel.text = "${ep.host}:${ep.port}  ·  ${controller.deviceName}"
+                    wifiOfflineGatePanel.isVisible = ep.isOffline
+                    qrPanel.isVisible = !ep.isOffline
+                    recvEndpointLabel.isVisible = !ep.isOffline
+                    if (!ep.isOffline) {
+                        qrPanel.setPayload(ep.bootstrapUri)
+                        recvEndpointLabel.text = "${ep.host}:${ep.port}  ·  ${controller.deviceName}"
+                    }
                     ep.network?.let { snap ->
                         netHeadlineLabel.text = snap.headline()
                         netAdviceLabel.text =
@@ -749,18 +869,31 @@ private class DropDesktopFrame : JFrame("DROP") {
         SwingUtilities.invokeLater { errorCardPanel.isVisible = false }
     }
 
-    private fun refreshUsbDevices() {
-        val adb = UsbCBridge.findAdbExecutable()
-        val devices = UsbCBridge.detectConnectedDevices(adb)
-        val adbStatus = if (adb != null) "[OK] ADB ready" else "[MISSING] Install Android Platform-Tools (adb)"
-        val phoneStatus = if (devices.isNotEmpty()) {
-            "[OK] Phone: " + devices.joinToString { "${it.model} (${it.serial})" }
-        } else {
-            "[ACTION] Plug USB-C cable & enable USB Debugging on phone"
+    private fun refreshUsbDevicesAsync() {
+        Thread(
+            {
+                val adb = UsbCBridge.findAdbExecutable()
+                val devices = UsbCBridge.detectConnectedDevices(adb)
+                val ready = adb != null && devices.isNotEmpty()
+                val adbStatus = if (adb != null) "[OK] ADB tool ready" else "[REQUIRED] Install Android Platform-Tools (adb)"
+                val phoneStatus = if (devices.isNotEmpty()) {
+                    "[OK] USB-C Phone: " + devices.joinToString { "${it.model} (${it.serial})" }
+                } else {
+                    "[REQUIRED] Plug USB-C cable into PC & allow USB Debugging on phone"
+                }
+                SwingUtilities.invokeLater {
+                    usbStatusLabel.text =
+                        "<html><body style='width:380px;color:#FFFFFF;font-family:monospace;font-size:11px'>" +
+                            "$adbStatus<br><br>$phoneStatus</body></html>"
+                    usbConnectBtn.isEnabled = ready
+                    usbConnectBtn.text = if (ready) "CONNECT 2-WAY USB-C" else "PLUG IN USB-C CABLE TO CONNECT"
+                }
+            },
+            "drop-usb-preflight-scan",
+        ).apply {
+            isDaemon = true
+            start()
         }
-        usbStatusLabel.text =
-            "<html><body style='width:380px;color:#FFFFFF;font-family:monospace;font-size:11px'>" +
-                "$adbStatus<br>$phoneStatus</body></html>"
     }
 
     private fun truncateName(name: String, maxLen: Int): String =

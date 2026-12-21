@@ -59,8 +59,18 @@ class DesktopTransferController(
     )
 
     @Volatile
+    var autoAcceptIncoming: Boolean = false
+
+    @Volatile
     var connectedPhone: ConnectedPhoneSession? = null
         private set
+
+    fun setPairedPeer(session: ConnectedPhoneSession, peerFingerprintHex: String = "") {
+        connectedPhone = session
+        if (peerFingerprintHex.isNotBlank()) {
+            approvedPeerFingerprints += peerFingerprintHex
+        }
+    }
 
     fun clearConnectedPhone() {
         connectedPhone = null
@@ -80,6 +90,10 @@ class DesktopTransferController(
         stopReceiving()
         receiverActive.set(true)
         receiveDir.mkdirs()
+        runCatching {
+            SafeFileNaming.cleanupStalePartials(receiveDir)
+            SafeFileNaming.cleanupStalePartials(File(receiveDir, ".drop-resume"))
+        }
 
         Thread(
             {
@@ -236,7 +250,7 @@ class DesktopTransferController(
                                             return@receiveFiles false
                                         }
                                         val peerFpHex = ChunkHasher.toHex(activeConn.peerFingerprintSha256)
-                                        val alreadyTrusted = peerFpHex in approvedPeerFingerprints
+                                        val alreadyTrusted = autoAcceptIncoming || peerFpHex in approvedPeerFingerprints
                                         if (!alreadyTrusted) {
                                             val approved = onApprovalPrompt?.invoke(peerName, sasCode, manifest) ?: false
                                             if (!approved) {
@@ -267,6 +281,22 @@ class DesktopTransferController(
                                 transferInProgress.set(false)
                             }
                             if (MultiLaneTransferCoordinator.isHeartbeat(result)) {
+                                continue
+                            }
+                            val pairedName = MultiLaneTransferCoordinator.extractPairedPeerName(result)
+                            if (pairedName != null) {
+                                val peerFpHex = ChunkHasher.toHex(activeConn.peerFingerprintSha256)
+                                approvedPeerFingerprints += peerFpHex
+                                val session = ConnectedPhoneSession(
+                                    deviceName = pairedName,
+                                    host = if (isUsb) "127.0.0.1" else remoteHost,
+                                    port = if (isUsb) UsbCBridge.USB_PC_TO_PHONE_PORT else UsbCBridge.USB_PORT,
+                                    viaUsbC = isUsb,
+                                    tlsProtocol = activeConn.tlsProtocol,
+                                )
+                                connectedPhone = session
+                                onPeerConnected(session)
+                                onStatus("Paired with $pairedName ($modeLabel) · Drop files here to send to phone!")
                                 continue
                             }
                             onCompleted(result)
@@ -344,21 +374,49 @@ class DesktopTransferController(
                         config = TransferConfig(chunkSizeBytes = 2 * 1024 * 1024),
                         maxLanes = 4,
                     )
-                    onStatus("Connecting to $host:$port (${if (viaUsbC) "USB-C" else "Wi-Fi"})…")
-                    transport.connect(host, port).use { conn ->
-                        val result = coordinator.sendFiles(
-                            primaryConnection = conn,
-                            localDeviceName = deviceName,
-                            files = specs,
-                            openHelperConnection = { transport.connect(host, port, connectTimeoutMs = 4_000) },
-                            cancelFlag = cancelFlag,
-                            onLanesActivated = { lanes ->
-                                onStatus("Streaming on $lanes parallel ${conn.tlsProtocol} lanes (${if (viaUsbC) "USB-C" else host})")
-                            },
-                            onProgress = onProgress,
-                        )
-                        onFinished(result)
+                    // Self-healing auto-reconnect & resume (up to 3 attempts on transient network drops)
+                    val maxAttempts = 3
+                    val backoffsMs = longArrayOf(1_500L, 3_000L, 5_000L)
+                    var finalResult: TransferResult = TransferResult.Failed("Transfer failed")
+                    for (attempt in 1..maxAttempts) {
+                        if (cancelFlag.get()) {
+                            finalResult = TransferResult.Cancelled("Cancelled by sender")
+                            break
+                        }
+                        if (attempt == 1) {
+                            onStatus("Connecting to $host:$port (${if (viaUsbC) "USB-C" else "Wi-Fi"})…")
+                        } else {
+                            onStatus("Link blip — auto-reconnecting & resuming ($attempt/$maxAttempts)…")
+                        }
+                        val attemptRes = try {
+                            transport.connect(host, port).use { conn ->
+                                coordinator.sendFiles(
+                                    primaryConnection = conn,
+                                    localDeviceName = deviceName,
+                                    files = specs,
+                                    openHelperConnection = { transport.connect(host, port, connectTimeoutMs = 4_000) },
+                                    cancelFlag = cancelFlag,
+                                    onLanesActivated = { lanes ->
+                                        onStatus("Streaming on $lanes parallel ${conn.tlsProtocol} lanes (${if (viaUsbC) "USB-C" else host})")
+                                    },
+                                    onProgress = onProgress,
+                                )
+                            }
+                        } catch (e: Throwable) {
+                            if (cancelFlag.get()) TransferResult.Cancelled("Cancelled by sender")
+                            else TransferResult.Failed(e.message ?: e.javaClass.simpleName, e)
+                        }
+                        finalResult = attemptRes
+                        if (attemptRes is TransferResult.Completed ||
+                            attemptRes is TransferResult.Cancelled ||
+                            attemptRes is TransferResult.Rejected ||
+                            attempt >= maxAttempts
+                        ) {
+                            break
+                        }
+                        runCatching { Thread.sleep(backoffsMs[(attempt - 1).coerceIn(0, backoffsMs.lastIndex)]) }
                     }
+                    onFinished(finalResult)
                 } catch (t: Throwable) {
                     onFinished(TransferResult.Failed(t.message ?: "Transfer failed", t))
                 } finally {

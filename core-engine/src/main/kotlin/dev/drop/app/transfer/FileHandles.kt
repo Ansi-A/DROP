@@ -161,8 +161,50 @@ object SafeFileNaming {
             .take(200)
 
         if (leaf.isEmpty()) return "drop_file_${System.currentTimeMillis()}"
-        val baseUpper = leaf.substringBefore('.').uppercase()
-        return if (baseUpper in WINDOWS_RESERVED) "_$leaf" else leaf
+        val capped = capUtf8Bytes(leaf, maxBytes = 180)
+        val baseUpper = capped.substringBefore('.').uppercase()
+        return if (baseUpper in WINDOWS_RESERVED) "_$capped" else capped
+    }
+
+    /** Caps a filename to [maxBytes] UTF-8 bytes while preserving its extension and full Unicode code points (emojis). */
+    private fun capUtf8Bytes(name: String, maxBytes: Int): String {
+        if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
+        val dot = name.lastIndexOf('.')
+        val ext = if (dot > 0 && name.length - dot <= 16) name.substring(dot) else ""
+        val extBytes = ext.toByteArray(Charsets.UTF_8).size
+        val stemBudget = (maxBytes - extBytes).coerceAtLeast(16)
+        val stem = if (ext.isNotEmpty()) name.substring(0, dot) else name
+        val sb = StringBuilder()
+        var used = 0
+        var i = 0
+        while (i < stem.length) {
+            val cp = Character.codePointAt(stem, i)
+            val cpLen = Character.charCount(cp)
+            val piece = stem.substring(i, i + cpLen)
+            val b = piece.toByteArray(Charsets.UTF_8).size
+            if (used + b > stemBudget) break
+            sb.append(piece)
+            used += b
+            i += cpLen
+        }
+        return (sb.toString().trimEnd('.', ' ').ifEmpty { "drop_file" }) + ext
+    }
+
+    /** Deletes abandoned `.drop.part`, `.resume`, and `.digests` files older than [maxAgeMs] (default 24h). */
+    fun cleanupStalePartials(dir: File, maxAgeMs: Long = 24L * 60 * 60 * 1000L, nowMs: Long = System.currentTimeMillis()): Int {
+        if (!dir.isDirectory) return 0
+        val cutoff = nowMs - maxAgeMs
+        var removed = 0
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && !Files.isSymbolicLink(f.toPath())) {
+                val n = f.name
+                val isTemp = n.endsWith(PART_SUFFIX) || n.endsWith(".resume") || n.endsWith(".digests")
+                if (isTemp && f.lastModified() in 1L until cutoff) {
+                    if (runCatching { f.delete() }.getOrDefault(false)) removed++
+                }
+            }
+        }
+        return removed
     }
 
     /** Rejects symlinks and verifies [target] resolves strictly inside [allowedDir]. */
