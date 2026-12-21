@@ -422,7 +422,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         pcBackchannelJob = viewModelScope.launch(Dispatchers.IO) {
             receiverSessionActive.set(true)
             try {
-                val transport = TcpTlsTransport(requireTls13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                val transport = TcpTlsTransport(requireTls13 = false)
                 val server = runCatching { transport.bindServer(LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT) }.getOrNull()
                     ?: return@launch
                 activeServer = server
@@ -836,7 +836,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(isSessionConnected = true, connectedPeerName = peer.deviceName) }
                 startSessionLivenessMonitor()
 
-                val transport = TcpTlsTransport(requireTls13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                val transport = TcpTlsTransport(requireTls13 = false)
                 val transferConfig = TransferConfig(chunkSizeBytes = chunkSize)
                 val manifestPreview = DropTransferEngine(transferConfig).buildManifest(files, chunkSize)
                 val multiLane = MultiLaneTransferCoordinator(config = transferConfig, maxLanes = 4)
@@ -1007,7 +1007,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         activeJob = viewModelScope.launch(Dispatchers.IO) {
             receiverSessionActive.set(true)
             try {
-                val transport = TcpTlsTransport(requireTls13 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                val transport = TcpTlsTransport(requireTls13 = false)
                 val server = runCatching { transport.bindServer(LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT) }
                     .getOrElse { transport.bindServer(0) }
                 activeServer = server
