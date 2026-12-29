@@ -101,7 +101,9 @@ private class DropDesktopFrame : JFrame("DROP") {
         localFingerprintPrefixProvider = { lastFingerprintPrefix },
         onPeersChanged = { peers ->
             SwingUtilities.invokeLater {
-                connectPcBtn.text = if (peers.isEmpty()) "Connect to PC" else "Connect PC (${peers.size})"
+                if (::connectPcBtn.isInitialized) {
+                    connectPcBtn.text = if (peers.isEmpty()) "CONNECT TO ANOTHER PC" else "CONNECT TO PC (${peers.size} FOUND)"
+                }
             }
         },
     )

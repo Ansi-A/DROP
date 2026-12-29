@@ -48,6 +48,7 @@ class BleAutoDiscovery(private val context: Context) {
 
     @Volatile
     private var currentPayloadBytes: ByteArray = ByteArray(0)
+    private val downgradeGuard = BandDowngradeGuard()
 
     fun isBluetoothEnabled(): Boolean {
         val mgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return false
@@ -90,6 +91,7 @@ class BleAutoDiscovery(private val context: Context) {
                 characteristic: BluetoothGattCharacteristic,
             ) {
                 if (characteristic.uuid == CHAR_BOOTSTRAP_UUID) {
+                    downgradeGuard.recordBootstrapRead(device.address.orEmpty())
                     val data = currentPayloadBytes
                     val slice = if (offset >= data.size) ByteArray(0) else data.copyOfRange(offset, data.size)
                     runCatching {
@@ -112,10 +114,14 @@ class BleAutoDiscovery(private val context: Context) {
                 value: ByteArray?,
             ) {
                 if (characteristic.uuid == CHAR_BAND_REQ_UUID && value?.firstOrNull() == BAND_REQ_24GHZ) {
+                    val allowed = downgradeGuard.shouldAcceptDowngrade(device.address.orEmpty())
                     if (responseNeeded) {
-                        runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null) }
+                        val status = if (allowed) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE
+                        runCatching { gattServer?.sendResponse(device, requestId, status, 0, null) }
                     }
-                    onDowngradeTo24GhzRequested?.invoke()
+                    if (allowed) {
+                        onDowngradeTo24GhzRequested?.invoke()
+                    }
                 } else if (responseNeeded) {
                     runCatching { gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, 0, null) }
                 }
@@ -287,6 +293,7 @@ class BleAutoDiscovery(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun stopAdvertising() {
+        downgradeGuard.reset()
         runCatching { advertiseCallback?.let { advertiser?.stopAdvertising(it) } }
         advertiseCallback = null
         advertiser = null
@@ -305,6 +312,32 @@ class BleAutoDiscovery(private val context: Context) {
     fun stopAll() {
         stopAdvertising()
         stopScanning()
+    }
+
+    /**
+     * FOR-10: Guards 2.4 GHz band-downgrade GATT writes against unauthenticated spam/DoS.
+     * Requires the requesting BLE peer to have read CHAR_BOOTSTRAP_UUID in this session
+     * and enforces a 30-second cooldown between downgrade triggers.
+     */
+    class BandDowngradeGuard(private val cooldownMs: Long = 30_000L) {
+        private val bootstrapReadDevices = ConcurrentHashMap.newKeySet<String>()
+        private val lastTriggerMs = java.util.concurrent.atomic.AtomicLong(0L)
+
+        fun recordBootstrapRead(deviceAddress: String) {
+            if (deviceAddress.isNotBlank()) bootstrapReadDevices.add(deviceAddress)
+        }
+
+        fun shouldAcceptDowngrade(deviceAddress: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+            if (deviceAddress.isBlank() || !bootstrapReadDevices.contains(deviceAddress)) return false
+            val prev = lastTriggerMs.get()
+            if (prev > 0L && nowMs - prev < cooldownMs) return false
+            return lastTriggerMs.compareAndSet(prev, nowMs)
+        }
+
+        fun reset() {
+            bootstrapReadDevices.clear()
+            lastTriggerMs.set(0L)
+        }
     }
 
     companion object {

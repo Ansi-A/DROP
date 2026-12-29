@@ -147,31 +147,79 @@ object DesktopNetworkInspector {
 
     private fun inspectWindows(): Triple<String?, String, Int?> {
         val out = runQuick("netsh", "wlan", "show", "interfaces") ?: return Triple(null, "", null)
+        return parseWindowsWlanOutput(out)
+    }
+
+    /**
+     * FOR-11: Locale-independent parser for `netsh wlan show interfaces`.
+     * Matches universal IEEE 802.11 radio tokens (`802.11ax/ac/a/n/g`) and standard SSID/rate patterns
+     * across both English and non-English Windows locales.
+     */
+    internal fun parseWindowsWlanOutput(out: String): Triple<String?, String, Int?> {
         var ssid: String? = null
         var band = ""
         var rate: Int? = null
+        val macRegex = Regex("""([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}""")
         for (raw in out.lines()) {
             val line = raw.trim()
-            if (line.startsWith("SSID", ignoreCase = true) && !line.startsWith("BSSID", ignoreCase = true)) {
-                ssid = line.substringAfter(':').trim().ifBlank { null }
-            } else if (line.startsWith("Radio type", ignoreCase = true)) {
-                val r = line.substringAfter(':').trim()
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            val key = line.substring(0, colon).trim()
+            val value = line.substring(colon + 1).trim()
+            if (value.isEmpty()) continue
+
+            // SSID line: key contains SSID (not BSSID) and value is not a MAC address
+            if (ssid == null &&
+                key.contains("SSID", ignoreCase = true) &&
+                !key.contains("BSSID", ignoreCase = true) &&
+                !macRegex.matches(value)
+            ) {
+                ssid = value
+            }
+            // Radio standard is locale-independent (802.11ax / 802.11ac / 802.11a / 802.11n / 802.11g)
+            if (band.isEmpty() && value.contains("802.11", ignoreCase = true)) {
                 band = when {
-                    r.contains("802.11ax", true) || r.contains("802.11ac", true) || r.contains("802.11a", true) -> "5 GHz"
-                    r.contains("802.11n", true) || r.contains("802.11g", true) -> "2.4 GHz"
-                    else -> r
+                    value.contains("802.11be", true) || value.contains("802.11ax", true) ||
+                        value.contains("802.11ac", true) || value.contains("802.11a", true) -> "5 GHz"
+                    value.contains("802.11n", true) || value.contains("802.11g", true) || value.contains("802.11b", true) -> "2.4 GHz"
+                    else -> value
                 }
-            } else if (line.startsWith("Transmit rate", ignoreCase = true) || line.startsWith("Receive rate", ignoreCase = true)) {
-                rate = line.substringAfter(':').trim().substringBefore('.').filter { it.isDigit() }.toIntOrNull()
+            }
+            // Rate line: English ("Transmit/Receive rate") or numeric Mbps value
+            if (rate == null && (
+                key.contains("rate", ignoreCase = true) ||
+                    key.contains("Mbps", ignoreCase = true) ||
+                    value.endsWith("Mbps", ignoreCase = true)
+                )
+            ) {
+                rate = value.substringBefore('.').filter { it.isDigit() }.toIntOrNull()
             }
         }
         return Triple(ssid, band, rate)
     }
 
     private fun inspectMac(): Triple<String?, String, Int?> {
-        val out = runQuick("networksetup", "-getairportnetwork", "en0")
+        // FOR-11: Dynamically locate the active Wi-Fi BSD device instead of hardcoding en0.
+        val portsOut = runQuick("networksetup", "-listallhardwareports").orEmpty()
+        val wifiDev = parseMacWifiDevice(portsOut) ?: "en0"
+        val out = runQuick("networksetup", "-getairportnetwork", wifiDev)
         val ssid = out?.substringAfter(": ", "")?.trim()?.ifBlank { null }
         return Triple(ssid, "", null)
+    }
+
+    internal fun parseMacWifiDevice(hardwarePortsOutput: String): String? {
+        var inWifiBlock = false
+        for (raw in hardwarePortsOutput.lines()) {
+            val line = raw.trim()
+            if (line.startsWith("Hardware Port:", ignoreCase = true)) {
+                val portName = line.substringAfter(':').trim()
+                inWifiBlock = portName.equals("Wi-Fi", ignoreCase = true) ||
+                    portName.equals("AirPort", ignoreCase = true)
+            } else if (inWifiBlock && line.startsWith("Device:", ignoreCase = true)) {
+                return line.substringAfter(':').trim().ifBlank { null }
+            }
+        }
+        return null
     }
 
     private fun freqToBand(freqMhz: Int?): String = when {

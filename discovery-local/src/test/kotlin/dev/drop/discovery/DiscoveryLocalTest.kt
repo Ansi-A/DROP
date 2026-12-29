@@ -111,4 +111,21 @@ class DiscoveryLocalTest {
         assertEquals("DIRECT-XY-DROP", parsed.hotspotSsid)
         assertEquals("", parsed.hotspotPassword)
     }
+
+    @Test
+    fun `FOR-10 BLE BandDowngradeGuard rejects blind unauthenticated writes and enforces 30s rate limit`() {
+        val guard = BleAutoDiscovery.BandDowngradeGuard(cooldownMs = 30_000L)
+        // Blind write from unknown scanner without reading bootstrap characteristic -> REJECTED
+        assertTrue(!guard.shouldAcceptDowngrade("AA:BB:CC:DD:EE:01", nowMs = 1_000L))
+        // After legitimate bootstrap read -> ACCEPTED once
+        guard.recordBootstrapRead("AA:BB:CC:DD:EE:01")
+        assertTrue(guard.shouldAcceptDowngrade("AA:BB:CC:DD:EE:01", nowMs = 2_000L))
+        // Immediate repeat spam within cooldown -> REJECTED
+        assertTrue(!guard.shouldAcceptDowngrade("AA:BB:CC:DD:EE:01", nowMs = 10_000L))
+        // After cooldown elapses -> ACCEPTED
+        assertTrue(guard.shouldAcceptDowngrade("AA:BB:CC:DD:EE:01", nowMs = 35_000L))
+        // Reset clears session state
+        guard.reset()
+        assertTrue(!guard.shouldAcceptDowngrade("AA:BB:CC:DD:EE:01", nowMs = 70_000L))
+    }
 }

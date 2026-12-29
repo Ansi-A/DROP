@@ -123,8 +123,25 @@ class MediaStorePendingWritableHandle(
         val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
         context.contentResolver.update(mediaUri, done, null, null)
         committed = true
-        val publicFile = File(expectedPublicPath)
-        return if (publicFile.exists()) publicFile.absolutePath else mediaUri.toString()
+        // FOR-14: Query actual system-assigned DISPLAY_NAME in case MediaStore renamed a collision (e.g. file (1).ext).
+        val expectedFile = File(expectedPublicPath)
+        val actualDisplayName = runCatching {
+            context.contentResolver.query(
+                mediaUri,
+                arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+        }.getOrNull()
+        val resolvedFile = if (actualDisplayName != null && expectedFile.parentFile != null) {
+            File(expectedFile.parentFile, actualDisplayName)
+        } else {
+            expectedFile
+        }
+        return if (resolvedFile.exists()) resolvedFile.absolutePath else mediaUri.toString()
     }
 
     private fun closeStreamsOnly() {
