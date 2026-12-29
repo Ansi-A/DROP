@@ -165,7 +165,19 @@ class WebDropServer(
                     } catch (_: Throwable) {
                         break
                     }
-                    workerPool.execute { handleClient(client) }
+                    workerPool.execute {
+                        try {
+                            handleClient(client)
+                        } catch (_: java.net.SocketTimeoutException) {
+                            // Normal idle browser preconnect socket timeout — ignore quietly.
+                        } catch (_: java.io.IOException) {
+                            // Client closed connection abruptly — already handled safely.
+                        } catch (t: Throwable) {
+                            // Never allow an uncaught worker exception to crash AndroidRuntime.
+                            recordEvent("× WebDrop worker error: ${t.message ?: t.javaClass.simpleName}")
+                            emitState()
+                        }
+                    }
                 }
             },
             "drop-webdrop-accept",
@@ -195,7 +207,13 @@ class WebDropServer(
             val inp = BufferedInputStream(s.getInputStream(), 64 * 1024)
             val out = BufferedOutputStream(s.getOutputStream(), 64 * 1024)
 
-            val requestLine = readAsciiLine(inp) ?: return
+            val requestLine = try {
+                readAsciiLine(inp)
+            } catch (_: java.net.SocketTimeoutException) {
+                return
+            } catch (_: java.io.IOException) {
+                return
+            } ?: return
             val parts = requestLine.split(' ')
             if (parts.size < 2) return
             val method = parts[0].uppercase()
@@ -248,14 +266,14 @@ class WebDropServer(
                     touchClient(s, query)
                     writeSimpleResponse(out, 200, "OK", "application/json; charset=utf-8", renderFilesJson())
                 }
-                method == "GET" && subPath.startsWith("/download/") -> {
+                (method == "GET" || method == "HEAD") && subPath.startsWith("/download/") -> {
                     touchClient(s, query)
                     val idx = subPath.removePrefix("/download/").toIntOrNull()
                     val spec = idx?.let { sharedFiles.getOrNull(it) }
                     if (spec == null) {
                         writeSimpleResponse(out, 404, "Not Found", "text/plain", "File not found.")
                     } else {
-                        streamDownload(out, spec)
+                        streamDownload(out, spec, headers, headOnly = (method == "HEAD"))
                     }
                 }
                 method == "POST" && subPath == "/upload" -> {
@@ -269,47 +287,116 @@ class WebDropServer(
         }
     }
 
-    private fun streamDownload(out: OutputStream, rawSpec: OutgoingFileSpec) {
+    private fun streamDownload(
+        out: OutputStream,
+        rawSpec: OutgoingFileSpec,
+        headers: Map<String, String> = emptyMap(),
+        headOnly: Boolean = false,
+    ) {
         // FOR-05: Materialize lazy specs (e.g. split-APK .apks bundles) so Content-Length is exact.
         val spec = rawSpec.prepareBeforeSend?.invoke() ?: rawSpec
         val safeName = SafeFileNaming.sanitizeFileName(spec.displayName)
+        val totalSize = spec.sizeBytes.coerceAtLeast(0L)
+        val etag = "\"${safeName.hashCode().toUInt().toString(16)}-$totalSize\""
+
+        var rangeStart = 0L
+        var rangeEnd = (totalSize - 1L).coerceAtLeast(0L)
+        var isPartial = false
+
+        val rangeHeader = headers["range"]?.trim()
+        if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=", ignoreCase = true) && totalSize > 0L) {
+            val rangeSpec = rangeHeader.substring(6).substringBefore(',').trim()
+            val dash = rangeSpec.indexOf('-')
+            if (dash >= 0) {
+                val startStr = rangeSpec.substring(0, dash).trim()
+                val endStr = rangeSpec.substring(dash + 1).trim()
+                val parsedStart = if (startStr.isEmpty()) {
+                    // Suffix range: bytes=-N (last N bytes)
+                    val suffix = endStr.toLongOrNull() ?: -1L
+                    if (suffix <= 0L) -1L else (totalSize - suffix).coerceAtLeast(0L)
+                } else {
+                    startStr.toLongOrNull() ?: -1L
+                }
+                val parsedEnd = if (startStr.isEmpty()) {
+                    totalSize - 1L
+                } else if (endStr.isEmpty()) {
+                    totalSize - 1L
+                } else {
+                    (endStr.toLongOrNull() ?: -1L).coerceAtMost(totalSize - 1L)
+                }
+                if (parsedStart < 0L || parsedStart >= totalSize || parsedEnd < parsedStart) {
+                    val hdr416 = "HTTP/1.1 416 Range Not Satisfiable\r\n" +
+                        "Content-Range: bytes */$totalSize\r\n" +
+                        "Accept-Ranges: bytes\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(hdr416.toByteArray(StandardCharsets.US_ASCII))
+                    out.flush()
+                    return
+                }
+                rangeStart = parsedStart
+                rangeEnd = parsedEnd
+                isPartial = true
+            }
+        }
+
+        val contentLen = if (totalSize == 0L) 0L else (rangeEnd - rangeStart + 1L)
         val header = buildString {
-            append("HTTP/1.1 200 OK\r\n")
+            if (isPartial) {
+                append("HTTP/1.1 206 Partial Content\r\n")
+                append("Content-Range: bytes $rangeStart-$rangeEnd/$totalSize\r\n")
+            } else {
+                append("HTTP/1.1 200 OK\r\n")
+            }
             append("Content-Type: application/octet-stream\r\n")
             append("Content-Disposition: attachment; filename=\"$safeName\"\r\n")
-            append("Content-Length: ${spec.sizeBytes}\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            append("ETag: $etag\r\n")
+            append("Content-Length: $contentLen\r\n")
             append("Cache-Control: no-store\r\n")
             append("X-Content-Type-Options: nosniff\r\n")
             append("Connection: close\r\n\r\n")
         }
-        out.write(header.toByteArray(StandardCharsets.US_ASCII))
-        val buf = ByteArray(64 * 1024)
-        var lastEmitMs = 0L
-        emitState(
-            WebDropPhase.DOWNLOADING,
-            WebDropTransferProgress("DOWNLOAD", safeName, 0L, spec.sizeBytes),
-        )
-        spec.openHandle().use { handle ->
-            var offset = 0L
-            while (offset < spec.sizeBytes) {
-                val toRead = minOf(buf.size.toLong(), spec.sizeBytes - offset).toInt()
-                val n = handle.readAt(offset, buf, toRead)
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                offset += n
-                val now = System.currentTimeMillis()
-                if (now - lastEmitMs >= 150L || offset >= spec.sizeBytes) {
-                    lastEmitMs = now
-                    emitState(
-                        WebDropPhase.DOWNLOADING,
-                        WebDropTransferProgress("DOWNLOAD", safeName, offset, spec.sizeBytes),
-                    )
+        try {
+            out.write(header.toByteArray(StandardCharsets.US_ASCII))
+            if (headOnly || contentLen == 0L) {
+                out.flush()
+                return
+            }
+            val buf = ByteArray(64 * 1024)
+            var lastEmitMs = 0L
+            emitState(
+                WebDropPhase.DOWNLOADING,
+                WebDropTransferProgress("DOWNLOAD", safeName, rangeStart, totalSize),
+            )
+            spec.openHandle().use { handle ->
+                var offset = rangeStart
+                var remaining = contentLen
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val n = handle.readAt(offset, buf, toRead)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    offset += n
+                    remaining -= n
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 150L || remaining == 0L) {
+                        lastEmitMs = now
+                        emitState(
+                            WebDropPhase.DOWNLOADING,
+                            WebDropTransferProgress("DOWNLOAD", safeName, offset, totalSize),
+                        )
+                    }
                 }
             }
+            out.flush()
+            recordEvent("↑ Sent to browser: $safeName (${formatSize(contentLen)})")
+            emitState(WebDropPhase.COMPLETED)
+        } catch (_: java.io.IOException) {
+            // Browser paused or cancelled download (Broken pipe / Connection reset) — handle gracefully without crashing!
+            recordEvent("× Browser paused/cancelled download: $safeName")
+            emitState()
         }
-        out.flush()
-        recordEvent("↑ Sent to browser: $safeName (${formatSize(spec.sizeBytes)})")
-        emitState(WebDropPhase.COMPLETED)
     }
 
     private fun handleUpload(

@@ -91,4 +91,59 @@ class ForensicRepairPhase4Test {
             server.stop()
         }
     }
+
+    @Test
+    fun `WebDrop survives mid-download cancel (Broken pipe) and supports HTTP Range 206 resume`() {
+        val dir = Files.createTempDirectory("drop-webdrop-range").toFile()
+        val videoFile = File(dir, "clip.mp4")
+        val videoBytes = ByteArray(2 * 1024 * 1024).also { Random(777L).nextBytes(it) }
+        videoFile.writeBytes(videoBytes)
+
+        val server = WebDropServer("RangeHost", File(dir, "recv"))
+        server.setSharedFiles(listOf(OutgoingFileSpec(videoFile.name, videoFile.length()) { LocalReadableHandle(videoFile) }))
+        val port = server.start(0)
+        try {
+            // 1. Abruptly cancel mid-download (simulates Chrome Cancel -> Broken pipe on server)
+            Socket("127.0.0.1", port).use { sock ->
+                val req = "GET /${server.sessionToken}/download/0 HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:$port\r\n\r\n"
+                sock.getOutputStream().write(req.toByteArray())
+                sock.getOutputStream().flush()
+                // Read just 4 KiB and drop the socket immediately
+                val partial = ByteArray(4096)
+                sock.getInputStream().read(partial)
+            }
+            Thread.sleep(150)
+
+            // 2. HTTP Range 206 Partial Content resume (mid-slice)
+            val connMid = URL("http://127.0.0.1:$port/${server.sessionToken}/download/0")
+                .openConnection() as java.net.HttpURLConnection
+            connMid.setRequestProperty("Range", "bytes=131072-262143")
+            assertEquals(206, connMid.responseCode, "Expected 206 Partial Content")
+            assertEquals("bytes", connMid.getHeaderField("Accept-Ranges"))
+            assertEquals("bytes 131072-262143/${videoBytes.size}", connMid.getHeaderField("Content-Range"))
+            assertTrue(!connMid.getHeaderField("ETag").isNullOrBlank())
+            val slice = connMid.inputStream.readBytes()
+            connMid.disconnect()
+            assertArrayEquals(videoBytes.copyOfRange(131072, 262144), slice)
+
+            // 3. HTTP Range open-ended tail resume (bytes=1572864-)
+            val connTail = URL("http://127.0.0.1:$port/${server.sessionToken}/download/0")
+                .openConnection() as java.net.HttpURLConnection
+            connTail.setRequestProperty("Range", "bytes=1572864-")
+            assertEquals(206, connTail.responseCode)
+            val tail = connTail.inputStream.readBytes()
+            connTail.disconnect()
+            assertArrayEquals(videoBytes.copyOfRange(1572864, videoBytes.size), tail)
+
+            // 4. Invalid range returns 416 Range Not Satisfiable
+            val conn416 = URL("http://127.0.0.1:$port/${server.sessionToken}/download/0")
+                .openConnection() as java.net.HttpURLConnection
+            conn416.setRequestProperty("Range", "bytes=99999999-")
+            assertEquals(416, conn416.responseCode)
+            conn416.disconnect()
+        } finally {
+            server.stop()
+        }
+    }
 }

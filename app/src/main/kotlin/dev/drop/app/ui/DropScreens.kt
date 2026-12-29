@@ -132,7 +132,7 @@ fun DropAppRoot(
     onDismissError: () -> Unit,
     benchmarkSlot: (@Composable () -> Unit)? = null,
 ) {
-    var showSplash by remember { mutableStateOf(true) }
+    var showSplash by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var showPrivacySheet by remember { mutableStateOf(false) }
     var showPcSheet by remember { mutableStateOf(false) }
 

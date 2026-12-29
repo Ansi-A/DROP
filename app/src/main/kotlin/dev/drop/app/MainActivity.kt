@@ -111,11 +111,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Keep screen awake during QR display & active transfers; handle hardware Back cleanly
+                // Keep screen awake during QR display, WebDrop & active transfers; handle hardware Back cleanly
                 LaunchedEffect(state.screen) {
                     val keepOn = state.screen == dev.drop.app.viewmodel.DropScreen.DISCOVERY ||
                         state.screen == dev.drop.app.viewmodel.DropScreen.TRANSFER_PROGRESS ||
-                        state.screen == dev.drop.app.viewmodel.DropScreen.CONFIRM_CONNECTION
+                        state.screen == dev.drop.app.viewmodel.DropScreen.CONFIRM_CONNECTION ||
+                        state.screen == dev.drop.app.viewmodel.DropScreen.WEBDROP
                     if (keepOn) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     } else {
