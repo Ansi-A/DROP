@@ -33,6 +33,7 @@ data class OutgoingFileSpec(
     val displayName: String,
     val sizeBytes: Long,
     val mimeType: String = "application/octet-stream",
+    val prepareBeforeSend: (() -> OutgoingFileSpec)? = null,
     val openHandle: () -> ReadableFileHandle,
 )
 

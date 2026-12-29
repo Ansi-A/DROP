@@ -967,8 +967,9 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 startSessionLivenessMonitor()
 
                 val transport = TcpTlsTransport(requireTls13 = false)
+                val preparedFiles = files.map { it.prepareBeforeSend?.invoke() ?: it }
                 val transferConfig = TransferConfig(chunkSizeBytes = chunkSize)
-                val manifestPreview = DropTransferEngine(transferConfig).buildManifest(files, chunkSize)
+                val manifestPreview = DropTransferEngine(transferConfig).buildManifest(preparedFiles, chunkSize)
                 val multiLane = MultiLaneTransferCoordinator(config = transferConfig, maxLanes = 4)
 
                 var primaryConn: dev.drop.transport.TransportConnection? = null
@@ -1032,7 +1033,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                         var attemptRes = multiLane.sendFiles(
                             primaryConnection = activeConn,
                             localDeviceName = deviceName,
-                            files = files,
+                            files = preparedFiles,
                             openHelperConnection = {
                                 transport.connect(
                                     host = targetHost,
@@ -1083,7 +1084,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     multiLane.sendFiles(
                                         primaryConnection = retryConn,
                                         localDeviceName = deviceName,
-                                        files = files,
+                                        files = preparedFiles,
                                         openHelperConnection = {
                                             transport.connect(
                                                 host = targetHost,
