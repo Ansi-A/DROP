@@ -121,6 +121,7 @@ data class DropUiState(
     val autoAcceptIncoming: Boolean = false,
     val isQrScannerOpen: Boolean = false,
     val webDropUrl: String? = null,
+    val webDropState: dev.drop.app.transfer.WebDropServer.WebDropStateSnapshot? = null,
     val discovery: DiscoveryState = DiscoveryState(),
     val pendingConnection: PendingConnectionInfo? = null,
     val progress: TransferProgress? = null,
@@ -279,6 +280,9 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 receivedRepository.scanReceivedPaths(listOf(path))
                 refreshReceivedFiles()
             },
+            onStateChanged = { snap ->
+                _uiState.update { it.copy(webDropState = snap) }
+            },
         )
         server.setSharedFiles(_uiState.value.selectedFiles)
         server.start()
@@ -321,6 +325,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 webDropUrl = null,
+                webDropState = null,
                 screen = if (it.screen == DropScreen.WEBDROP) DropScreen.HOME else it.screen,
             )
         }

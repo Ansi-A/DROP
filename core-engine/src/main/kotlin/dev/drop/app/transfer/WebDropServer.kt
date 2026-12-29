@@ -34,12 +34,43 @@ class WebDropServer(
     private val onFileUploaded: (File) -> Unit = {},
     private val uploadTargetFactory: ((rawName: String, contentLength: Long, uploadId: Int) -> Pair<String, WritableFileHandle>)? = null,
     private val onFileUploadedPath: (String) -> Unit = {},
+    private val onStateChanged: (WebDropStateSnapshot) -> Unit = {},
 ) {
+    enum class WebDropPhase {
+        STOPPED,
+        WAITING_FOR_BROWSER,
+        BROWSER_CONNECTED,
+        UPLOADING,
+        DOWNLOADING,
+        COMPLETED,
+        ERROR,
+    }
+
+    data class WebDropTransferProgress(
+        val direction: String,
+        val fileName: String,
+        val bytesTransferred: Long,
+        val totalBytes: Long,
+    ) {
+        val percent: Int
+            get() = if (totalBytes <= 0L) 100 else ((bytesTransferred * 100L) / totalBytes).toInt().coerceIn(0, 100)
+    }
+
+    data class WebDropStateSnapshot(
+        val phase: WebDropPhase = WebDropPhase.STOPPED,
+        val activeBrowsers: Int = 0,
+        val sharedFileCount: Int = 0,
+        val activeTransfer: WebDropTransferProgress? = null,
+        val recentEvents: List<String> = emptyList(),
+    )
+
     private val sharedFiles = CopyOnWriteArrayList<OutgoingFileSpec>()
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private val uploadSeq = java.util.concurrent.atomic.AtomicInteger(0)
     private val publishLock = Any()
+    private val activeClients = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val recentEvents = java.util.concurrent.ConcurrentLinkedDeque<String>()
     private val workerPool = Executors.newFixedThreadPool(16) { r ->
         Thread(r, "drop-webdrop-worker").apply { isDaemon = true }
     }
@@ -50,6 +81,70 @@ class WebDropServer(
     fun setSharedFiles(files: List<OutgoingFileSpec>) {
         sharedFiles.clear()
         sharedFiles.addAll(files)
+        if (running.get()) {
+            emitState()
+        }
+    }
+
+    fun currentSnapshot(): WebDropStateSnapshot {
+        pruneStaleClients()
+        val browsers = activeClients.size
+        val phase = when {
+            !running.get() -> WebDropPhase.STOPPED
+            browsers > 0 -> WebDropPhase.BROWSER_CONNECTED
+            else -> WebDropPhase.WAITING_FOR_BROWSER
+        }
+        return WebDropStateSnapshot(
+            phase = phase,
+            activeBrowsers = browsers,
+            sharedFileCount = sharedFiles.size,
+            activeTransfer = null,
+            recentEvents = recentEvents.toList(),
+        )
+    }
+
+    private fun recordEvent(msg: String) {
+        recentEvents.addFirst(msg)
+        while (recentEvents.size > 12) recentEvents.pollLast()
+        onEvent(msg)
+    }
+
+    private fun pruneStaleClients() {
+        val cutoff = System.currentTimeMillis() - 15_000L
+        activeClients.entries.removeIf { it.value < cutoff }
+    }
+
+    private fun touchClient(socket: Socket, query: String) {
+        val cid = query.split('&')
+            .firstOrNull { it.startsWith("cid=") }
+            ?.removePrefix("cid=")
+            ?.take(32)
+            ?.ifBlank { null }
+        val key = cid ?: (socket.inetAddress?.hostAddress ?: "browser")
+        activeClients[key] = System.currentTimeMillis()
+        pruneStaleClients()
+    }
+
+    private fun emitState(
+        phaseOverride: WebDropPhase? = null,
+        transfer: WebDropTransferProgress? = null,
+    ) {
+        pruneStaleClients()
+        val browsers = activeClients.size
+        val phase = phaseOverride ?: when {
+            !running.get() -> WebDropPhase.STOPPED
+            browsers > 0 -> WebDropPhase.BROWSER_CONNECTED
+            else -> WebDropPhase.WAITING_FOR_BROWSER
+        }
+        onStateChanged(
+            WebDropStateSnapshot(
+                phase = phase,
+                activeBrowsers = browsers,
+                sharedFileCount = sharedFiles.size,
+                activeTransfer = transfer,
+                recentEvents = recentEvents.toList(),
+            ),
+        )
     }
 
     fun start(bindPort: Int = 0): Int {
@@ -78,7 +173,8 @@ class WebDropServer(
             isDaemon = true
             start()
         }
-        onEvent("WebDrop active on port ${ss.localPort}")
+        recordEvent("WebDrop listening on port ${ss.localPort} (waiting for browser)")
+        emitState(WebDropPhase.WAITING_FOR_BROWSER)
         return ss.localPort
     }
 
@@ -86,9 +182,11 @@ class WebDropServer(
 
     fun stop() {
         running.set(false)
+        activeClients.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
         workerPool.shutdownNow()
+        emitState(WebDropPhase.STOPPED)
     }
 
     private fun handleClient(socket: Socket) {
@@ -125,9 +223,26 @@ class WebDropServer(
             val subPath = pathOnly.removePrefix(prefix).ifEmpty { "/" }
             when {
                 method == "GET" && subPath == "/" -> {
+                    val wasEmpty = activeClients.isEmpty()
+                    touchClient(s, query)
+                    if (wasEmpty) {
+                        recordEvent("Browser connected (${s.inetAddress?.hostAddress ?: "local"})")
+                    }
+                    emitState()
                     writeSimpleResponse(out, 200, "OK", "text/html; charset=utf-8", renderHtml())
                 }
+                method == "GET" && subPath == "/heartbeat" -> {
+                    touchClient(s, query)
+                    emitState()
+                    val json = """{"ok":true,"sharedCount":${sharedFiles.size},"browsers":${activeClients.size}}"""
+                    writeSimpleResponse(out, 200, "OK", "application/json; charset=utf-8", json)
+                }
+                method == "GET" && subPath == "/files.json" -> {
+                    touchClient(s, query)
+                    writeSimpleResponse(out, 200, "OK", "application/json; charset=utf-8", renderFilesJson())
+                }
                 method == "GET" && subPath.startsWith("/download/") -> {
+                    touchClient(s, query)
                     val idx = subPath.removePrefix("/download/").toIntOrNull()
                     val spec = idx?.let { sharedFiles.getOrNull(it) }
                     if (spec == null) {
@@ -137,6 +252,7 @@ class WebDropServer(
                     }
                 }
                 method == "POST" && subPath == "/upload" -> {
+                    touchClient(s, query)
                     handleUpload(inp, out, headers, query)
                 }
                 else -> {
@@ -157,6 +273,11 @@ class WebDropServer(
         }
         out.write(header.toByteArray(StandardCharsets.US_ASCII))
         val buf = ByteArray(64 * 1024)
+        var lastEmitMs = 0L
+        emitState(
+            WebDropPhase.DOWNLOADING,
+            WebDropTransferProgress("DOWNLOAD", safeName, 0L, spec.sizeBytes),
+        )
         spec.openHandle().use { handle ->
             var offset = 0L
             while (offset < spec.sizeBytes) {
@@ -165,10 +286,19 @@ class WebDropServer(
                 if (n <= 0) break
                 out.write(buf, 0, n)
                 offset += n
+                val now = System.currentTimeMillis()
+                if (now - lastEmitMs >= 150L || offset >= spec.sizeBytes) {
+                    lastEmitMs = now
+                    emitState(
+                        WebDropPhase.DOWNLOADING,
+                        WebDropTransferProgress("DOWNLOAD", safeName, offset, spec.sizeBytes),
+                    )
+                }
             }
         }
         out.flush()
-        onEvent("Browser downloaded ${spec.displayName}")
+        recordEvent("↑ Sent to browser: $safeName (${formatSize(spec.sizeBytes)})")
+        emitState(WebDropPhase.COMPLETED)
     }
 
     private fun handleUpload(
@@ -205,6 +335,12 @@ class WebDropServer(
                 handle = opened
                 var remaining = contentLength
                 var offset = 0L
+                var lastEmitMs = 0L
+                val safeLabel = SafeFileNaming.sanitizeFileName(rawName)
+                emitState(
+                    WebDropPhase.UPLOADING,
+                    WebDropTransferProgress("UPLOAD", safeLabel, 0L, contentLength),
+                )
                 while (remaining > 0L) {
                     val toRead = minOf(buf.size.toLong(), remaining).toInt()
                     val n = inp.read(buf, 0, toRead)
@@ -212,6 +348,14 @@ class WebDropServer(
                     opened.writeAt(offset, buf, n)
                     offset += n
                     remaining -= n
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 150L || remaining == 0L) {
+                        lastEmitMs = now
+                        emitState(
+                            WebDropPhase.UPLOADING,
+                            WebDropTransferProgress("UPLOAD", safeLabel, offset, contentLength),
+                        )
+                    }
                 }
                 opened.sync()
                 val finalPath = synchronized(publishLock) {
@@ -220,15 +364,18 @@ class WebDropServer(
                 runCatching { opened.close() }
                 val leafName = SafeFileNaming.sanitizeFileName(rawName)
                 val finalFile = File(finalPath)
-                onEvent("Browser uploaded ${if (finalFile.name.isNotBlank()) finalFile.name else leafName}")
+                recordEvent("↓ Received from browser: ${if (finalFile.name.isNotBlank()) finalFile.name else leafName} (${formatSize(contentLength)})")
                 onFileUploadedPath(finalPath)
                 if (finalFile.exists()) {
                     onFileUploaded(finalFile)
                 }
+                emitState(WebDropPhase.COMPLETED)
                 writeSimpleResponse(out, 200, "OK", "text/plain; charset=utf-8", "Uploaded $leafName")
             } catch (t: Throwable) {
                 runCatching { handle?.discardUncommitted() }
                 runCatching { handle?.close() }
+                recordEvent("× Browser upload failed: ${t.message ?: "error"}")
+                emitState(WebDropPhase.ERROR)
                 val status = if (t is InsufficientStorageException) 413 to "Payload Too Large" else 500 to "Internal Server Error"
                 writeSimpleResponse(out, status.first, status.second, "text/plain", t.message ?: "Upload failed")
             }
@@ -244,7 +391,14 @@ class WebDropServer(
 
         val partFile = SafeFileNaming.resolvePartFile(receiveDir, sessionToken, uploadId, rawName)
         var remaining = contentLength
+        var received = 0L
+        var lastEmitMs = 0L
+        val safeLabel = SafeFileNaming.sanitizeFileName(rawName)
         try {
+            emitState(
+                WebDropPhase.UPLOADING,
+                WebDropTransferProgress("UPLOAD", safeLabel, 0L, contentLength),
+            )
             FileOutputStream(partFile).use { fos ->
                 while (remaining > 0L) {
                     val toRead = minOf(buf.size.toLong(), remaining).toInt()
@@ -252,6 +406,15 @@ class WebDropServer(
                     if (n <= 0) throw IllegalStateException("Client disconnected during upload")
                     fos.write(buf, 0, n)
                     remaining -= n
+                    received += n
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 150L || remaining == 0L) {
+                        lastEmitMs = now
+                        emitState(
+                            WebDropPhase.UPLOADING,
+                            WebDropTransferProgress("UPLOAD", safeLabel, received, contentLength),
+                        )
+                    }
                 }
                 fos.fd.sync()
             }
@@ -263,17 +426,46 @@ class WebDropServer(
                 }
                 target
             }
-            onEvent("Browser uploaded ${finalTarget.name}")
+            recordEvent("↓ Received from browser: ${finalTarget.name} (${formatSize(contentLength)})")
             onFileUploadedPath(finalTarget.absolutePath)
             onFileUploaded(finalTarget)
+            emitState(WebDropPhase.COMPLETED)
             writeSimpleResponse(out, 200, "OK", "text/plain; charset=utf-8", "Uploaded ${finalTarget.name}")
         } catch (t: Throwable) {
             runCatching { partFile.delete() }
+            recordEvent("× Browser upload failed: ${t.message ?: "error"}")
+            emitState(WebDropPhase.ERROR)
             writeSimpleResponse(out, 500, "Internal Server Error", "text/plain", t.message ?: "Upload failed")
         }
     }
 
     class InsufficientStorageException(message: String) : IllegalStateException(message)
+
+    private fun renderFilesJson(): String {
+        val sb = StringBuilder("[")
+        sharedFiles.forEachIndexed { idx, spec ->
+            if (idx > 0) sb.append(',')
+            sb.append("{\"idx\":").append(idx)
+            sb.append(",\"name\":\"").append(escapeJson(spec.displayName)).append('"')
+            sb.append(",\"size\":").append(spec.sizeBytes)
+            sb.append(",\"sizeLabel\":\"").append(escapeJson(formatSize(spec.sizeBytes))).append("\"}")
+        }
+        sb.append(']')
+        return sb.toString()
+    }
+
+    private fun escapeJson(s: String): String = buildString(s.length) {
+        for (c in s) {
+            when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> append(c)
+            }
+        }
+    }
 
     private fun renderHtml(): String {
         val fileRows = if (sharedFiles.isEmpty()) {
@@ -347,23 +539,58 @@ class WebDropServer(
 
             <div class="card">
               <div class="card-head">
-                <div class="sec-title">DOWNLOAD FROM ${escapeHtml(deviceName).uppercase()} (${sharedFiles.size})</div>
-                <button class="btn-out" onclick="location.reload()">REFRESH</button>
+                <div class="sec-title" id="dlTitle">DOWNLOAD FROM ${escapeHtml(deviceName).uppercase()} (${sharedFiles.size})</div>
+                <button class="btn-out" onclick="refreshFiles()">REFRESH</button>
               </div>
-              $fileRows
+              <div id="dlList">$fileRows</div>
+            </div>
+            <div class="muted" style="text-align:center;margin-top:16px;font-size:11px">
+              Offline Local Network Transfer (HTTP) · Use only on your own Hotspot or trusted Wi-Fi.
             </div>
 
             <script>
+            const cid='b'+Math.random().toString(36).slice(2,10);
             const dz=document.getElementById('dz');
             dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('over');});
             dz.addEventListener('dragleave',()=>dz.classList.remove('over'));
             dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('over');if(e.dataTransfer.files.length)up(e.dataTransfer.files);});
 
+            function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+
+            async function refreshFiles(){
+              try{
+                const r=await fetch('/$sessionToken/files.json?cid='+cid,{cache:'no-store'});
+                if(!r.ok)return;
+                const list=await r.json();
+                document.getElementById('dlTitle').textContent='DOWNLOAD FROM ${escapeHtml(deviceName).uppercase()} ('+list.length+')';
+                const host=document.getElementById('dlList');
+                if(!list.length){
+                  host.innerHTML="<div class='empty'>No files shared by ${escapeHtml(deviceName)} yet.<br>Tap <b>Add Files</b> on ${escapeHtml(deviceName)} — this list refreshes automatically.</div>";
+                  return;
+                }
+                host.innerHTML=list.map(f=>{
+                  const ext=(f.name.includes('.')?f.name.split('.').pop():'FILE').toUpperCase().slice(0,4);
+                  return "<div class='row'><div class='badge'>"+esc(ext)+"</div><div class='meta'><div class='fname'>"+esc(f.name)+"</div><div class='muted'>"+esc(f.sizeLabel)+"</div></div><a class='btn' href='/$sessionToken/download/"+f.idx+"?cid="+cid+"'>DOWNLOAD</a></div>";
+                }).join('');
+              }catch(_){}
+            }
+
+            async function pingHost(){
+              try{
+                const r=await fetch('/$sessionToken/heartbeat?cid='+cid,{cache:'no-store'});
+                if(r.ok){
+                  const j=await r.json();
+                  if(typeof j.sharedCount==='number')refreshFiles();
+                }
+              }catch(_){}
+            }
+            setInterval(pingHost,4000);
+
             function sendOne(file,idx,total){
               return new Promise((resolve,reject)=>{
                 const xhr=new XMLHttpRequest();
                 const t0=Date.now();
-                xhr.open('POST','/$sessionToken/upload?name='+encodeURIComponent(file.name),true);
+                xhr.open('POST','/$sessionToken/upload?cid='+cid+'&name='+encodeURIComponent(file.name),true);
                 xhr.upload.onprogress=e=>{
                   if(!e.lengthComputable)return;
                   const pct=Math.round((e.loaded/e.total)*100);
@@ -373,7 +600,7 @@ class WebDropServer(
                   document.getElementById('st').textContent='Uploading ('+(idx+1)+'/'+total+'): '+file.name+' · '+pct+'% · '+mbps+' MB/s';
                 };
                 xhr.onload=()=>xhr.status===200?resolve():reject(xhr.responseText||('HTTP '+xhr.status));
-                xhr.onerror=()=>reject('Connection dropped');
+                xhr.onerror=()=>reject('Connection dropped — check Wi-Fi or Hotspot');
                 xhr.send(file);
               });
             }

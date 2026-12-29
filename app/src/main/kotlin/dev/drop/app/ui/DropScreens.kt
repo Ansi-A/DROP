@@ -223,6 +223,7 @@ fun DropAppRoot(
                             onSelectChunkSize = onSelectChunkSize,
                             onRequestAllPermissions = onRequestAllPermissions,
                             onOpenPcTransfer = { showPcSheet = true },
+                            onStartWebDrop = onStartWebDrop,
                             onOpenPrivacyInfo = { showPrivacySheet = true },
                             benchmarkSlot = benchmarkSlot,
                         )
@@ -565,6 +566,7 @@ private fun HomeScreen(
     onSelectChunkSize: (Int) -> Unit,
     onRequestAllPermissions: () -> Unit,
     onOpenPcTransfer: () -> Unit,
+    onStartWebDrop: () -> Unit,
     onOpenPrivacyInfo: () -> Unit,
     benchmarkSlot: (@Composable () -> Unit)?,
 ) {
@@ -737,6 +739,46 @@ private fun HomeScreen(
                         imageVector = DropIcons.Receive,
                         contentDescription = "Receive",
                         modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+
+            // Prominent third hero card: WEB DROP (iPhone / iPad / Laptop / Any Browser — No App Needed)
+            Surface(
+                onClick = onStartWebDrop,
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            text = "WEB DROP",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 2.5.sp,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "iPhone · iPad · Laptop · Any Browser (No App)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = DropIcons.QrCode,
+                        contentDescription = "WebDrop Browser Mode",
+                        modifier = Modifier.size(26.dp),
                     )
                 }
             }
@@ -2114,19 +2156,53 @@ private fun WebDropScreen(
     onAddFiles: () -> Unit,
     onStop: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val clipboard = LocalClipboardManager.current
     val webUrl = state.webDropUrl.orEmpty()
+    val snap = state.webDropState
+    val browsers = snap?.activeBrowsers ?: 0
+    val phase = snap?.phase ?: dev.drop.app.transfer.WebDropServer.WebDropPhase.WAITING_FOR_BROWSER
+    val statusBadge = when (phase) {
+        dev.drop.app.transfer.WebDropServer.WebDropPhase.UPLOADING ->
+            "RECEIVING FROM BROWSER · ${snap?.activeTransfer?.percent ?: 0}%"
+        dev.drop.app.transfer.WebDropServer.WebDropPhase.DOWNLOADING ->
+            "SENDING TO BROWSER · ${snap?.activeTransfer?.percent ?: 0}%"
+        dev.drop.app.transfer.WebDropServer.WebDropPhase.BROWSER_CONNECTED,
+        dev.drop.app.transfer.WebDropServer.WebDropPhase.COMPLETED ->
+            if (browsers > 0) "$browsers BROWSER${if (browsers == 1) "" else "S"} CONNECTED" else "SERVER ACTIVE · WAITING FOR BROWSER"
+        dev.drop.app.transfer.WebDropServer.WebDropPhase.ERROR ->
+            "LAST TRANSFER FAILED · READY"
+        else -> "SERVER ACTIVE · WAITING FOR BROWSER"
+    }
+
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ScreenHeader(title = "WEBDROP · BROWSER", onBack = onStop)
+
+            // Live honest connection state pill
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, if (browsers > 0) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(999.dp),
+            ) {
+                Text(
+                    text = statusBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -2139,13 +2215,13 @@ private fun WebDropScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "SHARE WITH ANY IPHONE OR LAPTOP (NO APP NEEDED)",
+                        text = "OPEN ON IPHONE, IPAD, OR ANY LAPTOP BROWSER",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "1. Connect both devices to the same Hotspot or Wi-Fi.\n2. Scan this QR on Safari/Chrome.\n3. Tap Add Files below to share — or upload from browser straight to Downloads/DROP.",
+                        text = "Open this link on your other device, or scan this QR code using its camera. Both devices must be on the same Hotspot or Wi-Fi.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2153,7 +2229,7 @@ private fun WebDropScreen(
             }
 
             if (webUrl.isNotBlank()) {
-                QrCodeCanvas(payload = webUrl, modifier = Modifier.size(210.dp))
+                QrCodeCanvas(payload = webUrl, modifier = Modifier.size(196.dp))
                 Text(
                     text = webUrl,
                     style = MaterialTheme.typography.bodySmall,
@@ -2162,14 +2238,81 @@ private fun WebDropScreen(
                 )
             }
 
+            // Live transfer progress bar when a browser is actively uploading or downloading
+            snap?.activeTransfer?.let { tp ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onBackground),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${if (tp.direction == "UPLOAD") "↓ Receiving" else "↑ Sending"}: ${tp.fileName} (${tp.percent}%)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        LinearProgressIndicator(
+                            progress = { (tp.percent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+
             Text(
-                text = if (state.selectedFiles.isEmpty()) "0 FILES SHARED TO BROWSER YET"
+                text = if (state.selectedFiles.isEmpty()) "0 FILES SHARED TO BROWSER YET · TAP ADD FILES BELOW"
                 else "${state.selectedFiles.size} FILE(S) READY FOR BROWSER DOWNLOAD",
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            // Recent browser transfer activity log
+            val events = snap?.recentEvents.orEmpty().take(3)
+            if (events.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "RECENT ACTIVITY",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        events.forEach { ev ->
+                            Text(
+                                text = ev,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Local HTTP mode — use only on your own Hotspot or trusted Wi-Fi.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
+
+        Spacer(Modifier.height(12.dp))
 
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -2180,7 +2323,7 @@ private fun WebDropScreen(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp),
+                    .height(52.dp),
             ) {
                 Icon(DropIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -2196,6 +2339,25 @@ private fun WebDropScreen(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("COPY LINK")
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (webUrl.isNotBlank()) {
+                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(android.content.Intent.EXTRA_TEXT, webUrl)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent.createChooser(sendIntent, "Share WebDrop Link"),
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("SHARE")
                 }
                 OutlinedButton(
                     onClick = onStop,

@@ -437,6 +437,25 @@ private class DropDesktopFrame : JFrame("DROP") {
             alignmentX = CENTER_ALIGNMENT
             isVisible = false
         }
+        val webStateLabel = JLabel("STOPPED").apply {
+            foreground = FG_MUTED
+            font = Font(Font.MONOSPACED, Font.BOLD, 11)
+            alignmentX = CENTER_ALIGNMENT
+        }
+        val copyWebLinkBtn = outlineButton("COPY LINK") {
+            val srv = activeWebDrop ?: return@outlineButton
+            val host = dev.drop.discovery.LocalNetworkUtil.findLocalIpv4Address() ?: lastEndpointHost
+            val url = srv.buildUrl(host)
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(
+                java.awt.datatransfer.StringSelection(url),
+                null,
+            )
+            setStatus("Copied WebDrop link to clipboard")
+        }.apply {
+            maximumSize = Dimension(420, 34)
+            alignmentX = CENTER_ALIGNMENT
+            isVisible = false
+        }
         var webDropAdvertisedHost = ""
         refreshWebDropEndpoint = { host, isOffline ->
             val srv = activeWebDrop
@@ -469,6 +488,25 @@ private class DropDesktopFrame : JFrame("DROP") {
                     receiveDir = controller.receiveDir,
                     onEvent = { msg -> setStatus(msg) },
                     onFileUploaded = { f -> addSessionLog("↓ WebDrop: ${f.name}") },
+                    onStateChanged = { snap ->
+                        SwingUtilities.invokeLater {
+                            val tp = snap.activeTransfer
+                            webStateLabel.text = when (snap.phase) {
+                                dev.drop.app.transfer.WebDropServer.WebDropPhase.UPLOADING ->
+                                    "RECEIVING: ${tp?.fileName.orEmpty()} (${tp?.percent ?: 0}%)"
+                                dev.drop.app.transfer.WebDropServer.WebDropPhase.DOWNLOADING ->
+                                    "SENDING: ${tp?.fileName.orEmpty()} (${tp?.percent ?: 0}%)"
+                                dev.drop.app.transfer.WebDropServer.WebDropPhase.BROWSER_CONNECTED,
+                                dev.drop.app.transfer.WebDropServer.WebDropPhase.COMPLETED ->
+                                    if (snap.activeBrowsers > 0) "${snap.activeBrowsers} BROWSER(S) CONNECTED · ${snap.sharedFileCount} SHARED"
+                                    else "SERVER ACTIVE · WAITING FOR BROWSER"
+                                dev.drop.app.transfer.WebDropServer.WebDropPhase.ERROR ->
+                                    "TRANSFER FAILED · SERVER READY"
+                                else -> "SERVER ACTIVE · WAITING FOR BROWSER"
+                            }
+                            webStateLabel.foreground = if (snap.activeBrowsers > 0) FG_WHITE else FG_MUTED
+                        }
+                    },
                 )
                 srv.start()
                 activeWebDrop = srv
@@ -477,17 +515,22 @@ private class DropDesktopFrame : JFrame("DROP") {
                 webQr.setPayload(url)
                 webQr.isVisible = true
                 addWebFilesBtn.isVisible = true
+                copyWebLinkBtn.isVisible = true
+                webStateLabel.text = "SERVER ACTIVE · WAITING FOR BROWSER"
                 webUrlLabel.foreground = FG_WHITE
                 webUrlLabel.text = url
                 startStopWebBtn.text = "STOP WEBDROP"
                 styleAsOutline(startStopWebBtn)
-                setStatus("WebDrop active — scan QR on iPhone/iPad or open $url")
+                setStatus("WebDrop active — open link or scan QR in any browser")
             } else {
                 activeWebDrop?.stop()
                 activeWebDrop = null
                 webDropAdvertisedHost = ""
                 webQr.isVisible = false
                 addWebFilesBtn.isVisible = false
+                copyWebLinkBtn.isVisible = false
+                webStateLabel.text = "STOPPED"
+                webStateLabel.foreground = FG_MUTED
                 webUrlLabel.foreground = FG_MUTED
                 webUrlLabel.text = "WebDrop stopped."
                 startStopWebBtn.text = "START BROWSER / IPHONE WEBDROP"
@@ -505,16 +548,20 @@ private class DropDesktopFrame : JFrame("DROP") {
             alignmentX = CENTER_ALIGNMENT
         })
         webCard.add(Box.createVerticalStrut(4))
-        webCard.add(JLabel("Scan QR on iPhone Safari or any browser to download & upload offline.").apply {
+        webCard.add(JLabel("Open this link on your other device, or scan this QR using its camera.").apply {
             foreground = FG_MUTED
             font = Font(Font.MONOSPACED, Font.PLAIN, 10)
             alignmentX = CENTER_ALIGNMENT
         })
-        webCard.add(Box.createVerticalStrut(10))
+        webCard.add(Box.createVerticalStrut(6))
+        webCard.add(webStateLabel)
+        webCard.add(Box.createVerticalStrut(8))
         webCard.add(webQr)
         webCard.add(Box.createVerticalStrut(8))
         webCard.add(webUrlLabel)
-        webCard.add(Box.createVerticalStrut(10))
+        webCard.add(Box.createVerticalStrut(8))
+        webCard.add(copyWebLinkBtn)
+        webCard.add(Box.createVerticalStrut(8))
         webCard.add(addWebFilesBtn)
         webCard.add(Box.createVerticalStrut(6))
         webCard.add(startStopWebBtn)
