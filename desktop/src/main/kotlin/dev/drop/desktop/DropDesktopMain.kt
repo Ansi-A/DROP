@@ -204,7 +204,16 @@ private class DropDesktopFrame : JFrame("DROP") {
         contentPane.background = BG_BLACK
         layout = BorderLayout()
 
-        add(buildSidebar(), BorderLayout.WEST)
+        val sidebarScroll = JScrollPane(buildSidebar()).apply {
+            border = BorderFactory.createMatteBorder(0, 0, 0, 1, BORDER_COL)
+            viewport.background = SURFACE
+            background = SURFACE
+            preferredSize = Dimension(246, 620)
+            horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+            verticalScrollBarPolicy = javax.swing.ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
+        add(sidebarScroll, BorderLayout.WEST)
 
         cardHost.add(wrapCenteredStage(buildPairQrPanel()), "PAIR")
         cardHost.add(wrapCenteredStage(buildConnectedSessionPanel()), "SESSION")
@@ -235,27 +244,21 @@ private class DropDesktopFrame : JFrame("DROP") {
         })
     }
 
-    /** Wraps any content panel in a centered max-width (600px) scrollable container so maximized windows stay crisp. */
+    /** Wraps any content panel in a centered max-width (580px) dynamically-sized scrollable stage. */
     private fun wrapCenteredStage(inner: JPanel): JScrollPane {
-        val wrapper = JPanel(java.awt.GridBagLayout()).apply {
+        val wrapper = JPanel(FlowLayout(FlowLayout.CENTER, 0, 22)).apply {
             background = BG_BLACK
-            border = BorderFactory.createEmptyBorder(24, 28, 24, 28)
         }
-        val gbc = java.awt.GridBagConstraints().apply {
-            gridx = 0
-            gridy = 0
-            weightx = 1.0
-            weighty = 1.0
-            anchor = java.awt.GridBagConstraints.NORTH
-            fill = java.awt.GridBagConstraints.NONE
-        }
-        val holder = JPanel(BorderLayout()).apply {
+        val fixedWidthHost = object : JPanel(BorderLayout()) {
+            override fun getPreferredSize(): Dimension {
+                val innerPref = inner.preferredSize
+                return Dimension(560, innerPref.height.coerceAtLeast(480))
+            }
+        }.apply {
             background = BG_BLACK
-            preferredSize = Dimension(560, inner.preferredSize.height.coerceAtLeast(520))
-            maximumSize = Dimension(600, Integer.MAX_VALUE)
             add(inner, BorderLayout.NORTH)
         }
-        wrapper.add(holder, gbc)
+        wrapper.add(fixedWidthHost)
         return JScrollPane(wrapper).apply {
             border = BorderFactory.createEmptyBorder()
             viewport.background = BG_BLACK
@@ -292,11 +295,7 @@ private class DropDesktopFrame : JFrame("DROP") {
         val sidebar = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             background = SURFACE
-            preferredSize = Dimension(240, 620)
-            border = BorderFactory.createCompoundBorder(
-                BorderFactory.createMatteBorder(0, 0, 0, 1, BORDER_COL),
-                BorderFactory.createEmptyBorder(14, 14, 12, 14),
-            )
+            border = BorderFactory.createEmptyBorder(14, 14, 14, 14)
         }
 
         val brandRow = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
@@ -421,7 +420,7 @@ private class DropDesktopFrame : JFrame("DROP") {
         sidebar.add(pcTabBtn)
         sidebar.add(Box.createVerticalStrut(6))
         sidebar.add(webDropTabBtn)
-        sidebar.add(Box.createVerticalGlue())
+        sidebar.add(Box.createVerticalStrut(18))
         sidebar.add(netCard)
         sidebar.add(Box.createVerticalStrut(6))
         sidebar.add(autoAcceptCard)
@@ -711,6 +710,9 @@ private class DropDesktopFrame : JFrame("DROP") {
                 webUrlLabel.text = url
                 startStopWebBtn.text = "STOP WEBDROP"
                 styleAsOutline(startStopWebBtn)
+                panel.revalidate()
+                panel.repaint()
+                cardHost.revalidate()
                 setStatus("WebDrop active — open link or scan QR in any browser")
             } else {
                 activeWebDrop?.stop()
@@ -725,6 +727,9 @@ private class DropDesktopFrame : JFrame("DROP") {
                 webUrlLabel.text = "Open this link on your other device, or scan the QR using its camera."
                 startStopWebBtn.text = "START WEBDROP SERVER"
                 styleAsPrimary(startStopWebBtn)
+                panel.revalidate()
+                panel.repaint()
+                cardHost.revalidate()
                 setStatus("WebDrop stopped")
             }
         }.apply {
@@ -1182,6 +1187,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                                 viaUsbC = true,
                                 tlsProtocol = "TLSv1.3",
                             )
+                            controller.setPairedPeer(session)
                             enterConnectedSession(session)
                             addSessionLog("USB-C 2-Way live with $phoneName (send or receive immediately)")
                         }
