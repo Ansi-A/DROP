@@ -136,6 +136,13 @@ class MediaStorePendingWritableHandle(
         }
     }
 
+    override fun discardUncommitted() {
+        closeStreamsOnly()
+        if (!committed) {
+            runCatching { context.contentResolver.delete(mediaUri, null, null) }
+        }
+    }
+
     override fun close() {
         closeStreamsOnly()
     }
@@ -163,6 +170,8 @@ class AndroidStagedWritableHandle(
         allowedParentDir = stagingDir,
     )
 
+    private var committed = false
+
     override val existingLengthBytes: Long get() = delegate.existingLengthBytes
 
     override fun writeAt(offset: Long, buffer: ByteArray, length: Int) {
@@ -188,6 +197,7 @@ class AndroidStagedWritableHandle(
             if (publishedPublic != null) {
                 // Also keep a clean local reference in app Downloads if public path isn't directly readable as File
                 partFile.delete()
+                committed = true
                 return publishedPublic
             }
         }
@@ -199,6 +209,7 @@ class AndroidStagedWritableHandle(
             partFile.copyTo(finalTarget, overwrite = false)
             partFile.delete()
         }
+        committed = true
         return finalTarget.absolutePath
     }
 
@@ -227,6 +238,13 @@ class AndroidStagedWritableHandle(
         } catch (_: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             null
+        }
+    }
+
+    override fun discardUncommitted() {
+        delegate.close()
+        if (!committed) {
+            runCatching { partFile.delete() }
         }
     }
 
@@ -291,11 +309,19 @@ object SafUriHelper {
         transferIdHex: String = "",
         fileIndex: Int = 0,
         onFinalizing: (() -> Unit)? = null,
+        existingPendingUri: String? = null,
+        onPendingUriCreated: ((String) -> Unit)? = null,
     ): Pair<File, WritableFileHandle> {
         // Android 10+ (API 29+): Write directly into a pending MediaStore.Downloads entry (IS_PENDING = 1)
         // to avoid 2x disk space usage and post-transfer copy stalls on multi-GB files.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val direct = tryOpenPendingMediaStoreHandle(context, relativeName, onFinalizing)
+            val direct = tryOpenPendingMediaStoreHandle(
+                context = context,
+                relativeName = relativeName,
+                onFinalizing = onFinalizing,
+                existingPendingUri = existingPendingUri,
+                onPendingUriCreated = onPendingUriCreated,
+            )
             if (direct != null) return direct
         }
 
@@ -315,6 +341,8 @@ object SafUriHelper {
         context: Context,
         relativeName: String,
         onFinalizing: (() -> Unit)?,
+        existingPendingUri: String? = null,
+        onPendingUriCreated: ((String) -> Unit)? = null,
     ): Pair<File, WritableFileHandle>? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         return runCatching {
@@ -326,22 +354,41 @@ object SafUriHelper {
             } else {
                 "${Environment.DIRECTORY_DOWNLOADS}/DROP"
             }
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, leafName)
-                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
             val resolver = context.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-            val pfd = resolver.openFileDescriptor(uri, "rw") ?: run {
-                runCatching { resolver.delete(uri, null, null) }
-                return null
-            }
             @Suppress("DEPRECATION")
             val expectedFile = File(
                 File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), if (subDir.isNotBlank()) "DROP/$subDir" else "DROP"),
                 leafName,
             )
+
+            // FOR-03: Re-open existing pending MediaStore URI on resume instead of inserting an orphan row.
+            if (!existingPendingUri.isNullOrBlank()) {
+                val reusedUri = runCatching { Uri.parse(existingPendingUri) }.getOrNull()
+                if (reusedUri != null) {
+                    val reusedPfd = runCatching { resolver.openFileDescriptor(reusedUri, "rw") }.getOrNull()
+                    if (reusedPfd != null) {
+                        return@runCatching expectedFile to MediaStorePendingWritableHandle(
+                            context = context,
+                            mediaUri = reusedUri,
+                            pfd = reusedPfd,
+                            expectedPublicPath = expectedFile.absolutePath,
+                            onFinalizing = onFinalizing,
+                        )
+                    }
+                }
+            }
+
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, leafName)
+                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            val pfd = resolver.openFileDescriptor(uri, "rw") ?: run {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
+            onPendingUriCreated?.invoke(uri.toString())
             expectedFile to MediaStorePendingWritableHandle(
                 context = context,
                 mediaUri = uri,

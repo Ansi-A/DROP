@@ -32,6 +32,8 @@ class WebDropServer(
     private val receiveDir: File,
     private val onEvent: (String) -> Unit = {},
     private val onFileUploaded: (File) -> Unit = {},
+    private val uploadTargetFactory: ((rawName: String, contentLength: Long, uploadId: Int) -> Pair<String, WritableFileHandle>)? = null,
+    private val onFileUploadedPath: (String) -> Unit = {},
 ) {
     private val sharedFiles = CopyOnWriteArrayList<OutgoingFileSpec>()
     private val running = AtomicBoolean(false)
@@ -52,7 +54,9 @@ class WebDropServer(
 
     fun start(bindPort: Int = 0): Int {
         if (running.getAndSet(true)) return port
-        receiveDir.mkdirs()
+        if (uploadTargetFactory == null) {
+            receiveDir.mkdirs()
+        }
         val ss = ServerSocket().apply {
             reuseAddress = true
             bind(InetSocketAddress(bindPort))
@@ -178,12 +182,6 @@ class WebDropServer(
             writeSimpleResponse(out, 411, "Length Required", "text/plain", "Missing Content-Length")
             return
         }
-        receiveDir.mkdirs()
-        val usable = receiveDir.usableSpace
-        if (usable > 0L && contentLength > usable - 32L * 1024L * 1024L) {
-            writeSimpleResponse(out, 413, "Payload Too Large", "text/plain", "File exceeds available storage")
-            return
-        }
         val rawName = query.split('&')
             .firstOrNull { it.startsWith("name=") }
             ?.removePrefix("name=")
@@ -192,9 +190,60 @@ class WebDropServer(
             ?: "browser_upload_${System.currentTimeMillis()}"
 
         val uploadId = uploadSeq.incrementAndGet()
+        val buf = ByteArray(64 * 1024)
+
+        // FOR-02: When an uploadTargetFactory is supplied (Android 10-15 Scoped Storage via MediaStore
+        // or staged handle), stream directly into the WritableFileHandle and commit atomically instead
+        // of opening a raw FileOutputStream in public Downloads.
+        val factory = uploadTargetFactory
+        if (factory != null) {
+            var handle: WritableFileHandle? = null
+            try {
+                val (displayPath, opened) = synchronized(publishLock) {
+                    factory(rawName, contentLength, uploadId)
+                }
+                handle = opened
+                var remaining = contentLength
+                var offset = 0L
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val n = inp.read(buf, 0, toRead)
+                    if (n <= 0) throw IllegalStateException("Client disconnected during upload")
+                    opened.writeAt(offset, buf, n)
+                    offset += n
+                    remaining -= n
+                }
+                opened.sync()
+                val finalPath = synchronized(publishLock) {
+                    opened.commitFinal() ?: displayPath
+                }
+                runCatching { opened.close() }
+                val leafName = SafeFileNaming.sanitizeFileName(rawName)
+                val finalFile = File(finalPath)
+                onEvent("Browser uploaded ${if (finalFile.name.isNotBlank()) finalFile.name else leafName}")
+                onFileUploadedPath(finalPath)
+                if (finalFile.exists()) {
+                    onFileUploaded(finalFile)
+                }
+                writeSimpleResponse(out, 200, "OK", "text/plain; charset=utf-8", "Uploaded $leafName")
+            } catch (t: Throwable) {
+                runCatching { handle?.discardUncommitted() }
+                runCatching { handle?.close() }
+                val status = if (t is InsufficientStorageException) 413 to "Payload Too Large" else 500 to "Internal Server Error"
+                writeSimpleResponse(out, status.first, status.second, "text/plain", t.message ?: "Upload failed")
+            }
+            return
+        }
+
+        receiveDir.mkdirs()
+        val usable = receiveDir.usableSpace
+        if (usable > 0L && contentLength > usable - 32L * 1024L * 1024L) {
+            writeSimpleResponse(out, 413, "Payload Too Large", "text/plain", "File exceeds available storage")
+            return
+        }
+
         val partFile = SafeFileNaming.resolvePartFile(receiveDir, sessionToken, uploadId, rawName)
         var remaining = contentLength
-        val buf = ByteArray(64 * 1024)
         try {
             FileOutputStream(partFile).use { fos ->
                 while (remaining > 0L) {
@@ -215,6 +264,7 @@ class WebDropServer(
                 target
             }
             onEvent("Browser uploaded ${finalTarget.name}")
+            onFileUploadedPath(finalTarget.absolutePath)
             onFileUploaded(finalTarget)
             writeSimpleResponse(out, 200, "OK", "text/plain; charset=utf-8", "Uploaded ${finalTarget.name}")
         } catch (t: Throwable) {
@@ -222,6 +272,8 @@ class WebDropServer(
             writeSimpleResponse(out, 500, "Internal Server Error", "text/plain", t.message ?: "Upload failed")
         }
     }
+
+    class InsufficientStorageException(message: String) : IllegalStateException(message)
 
     private fun renderHtml(): String {
         val fileRows = if (sharedFiles.isEmpty()) {

@@ -387,6 +387,7 @@ class DropTransferEngine(
         val openHandles = HashMap<Int, WritableFileHandle>()
         val savedPaths = ArrayList<String>()
         var currentResume: ResumeState? = null
+        var currentDigests: Map<Long, ByteArray>? = null
         try {
             val streamBufSize = (config.chunkSizeBytes / 2).coerceIn(64 * 1024, 512 * 1024)
             val input = DataInputStream(BufferedInputStream(connection.inputStream, streamBufSize))
@@ -420,15 +421,42 @@ class DropTransferEngine(
             } else {
                 ResumeState.emptyForManifest(manifest)
             }
+            val chunkDigests = resumeStore?.loadChunkDigests(manifest.transferId) ?: HashMap()
             currentResume = resumeState
+            currentDigests = chunkDigests
 
             var resumedBytes = 0L
             for (entry in manifest.files) {
                 val (path, handle) = openTarget(entry)
                 openHandles[entry.fileIndex] = handle
                 savedPaths += path
-                resumedBytes += resumeState.fileBitmaps[entry.fileIndex]
-                    ?.verifiedByteCount(entry.sizeBytes, manifest.chunkSizeBytes) ?: 0L
+
+                // FOR-09: Re-verify every claimed chunk on disk against stored SHA-256 digests
+                // (parity with MultiLaneTransferCoordinator / AUD-CRIT-01).
+                val bmp = resumeState.fileBitmaps[entry.fileIndex]
+                if (bmp != null && bmp.verifiedCount() > 0) {
+                    val onDiskSize = handle.existingLengthBytes
+                    if (onDiskSize in 0L until entry.sizeBytes) {
+                        for (c in 0 until entry.chunkCount) bmp.clearVerified(c)
+                    } else if (onDiskSize >= entry.sizeBytes) {
+                        val verifyBuf = ByteArray(manifest.chunkSizeBytes)
+                        for (c in 0 until entry.chunkCount) {
+                            if (!bmp.isChunkVerified(c)) continue
+                            val expectedHash = chunkDigests[chunkKey(entry.fileIndex, c)]
+                            if (expectedHash == null) {
+                                bmp.clearVerified(c)
+                                continue
+                            }
+                            val offset = entry.chunkOffset(c, manifest.chunkSizeBytes)
+                            val len = entry.chunkLength(c, manifest.chunkSizeBytes)
+                            val read = handle.readBackAt(offset, verifyBuf, len)
+                            if (read != len || !ChunkHasher.verifySha256(verifyBuf, 0, len, expectedHash)) {
+                                bmp.clearVerified(c)
+                            }
+                        }
+                    }
+                }
+                resumedBytes += bmp?.verifiedByteCount(entry.sizeBytes, manifest.chunkSizeBytes) ?: 0L
             }
 
             FrameCodec.writeFrame(
@@ -448,7 +476,8 @@ class DropTransferEngine(
                 while (true) {
                     if (cancelFlag.get()) {
                         resumeStore?.save(resumeState)
-                        runCatching { FrameCodec.writeFrame(output, DropFrame.Cancel(1, "Cancelled by receiver")) }
+                        resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
+                        runCatching { FrameCodec.writeFrame(output, DropFrame.Cancel(1, "Cancelled by receiver"), flush = true) }
                         return TransferResult.Cancelled("Cancelled by receiver")
                     }
 
@@ -493,6 +522,7 @@ class DropTransferEngine(
 
                             val wasAlreadyVerified = bitmap.isChunkVerified(h.chunkIndex)
                             bitmap.markVerified(h.chunkIndex)
+                            chunkDigests[chunkKey(h.fileIndex, h.chunkIndex)] = h.sha256.copyOf()
                             chunksReceivedThisSession++
                             if (!wasAlreadyVerified) {
                                 bytesTransferred += h.dataLength
@@ -501,6 +531,7 @@ class DropTransferEngine(
 
                             if (chunksReceivedThisSession % config.checkpointIntervalChunks == 0) {
                                 resumeStore?.save(resumeState)
+                                resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
                             }
 
                             FrameCodec.writeFrame(
@@ -531,11 +562,21 @@ class DropTransferEngine(
                             output.flush()
                             if (!resumeState.isTransferComplete()) {
                                 resumeStore?.save(resumeState)
+                                resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
                                 return TransferResult.Failed(
                                     "Transfer incomplete: verified $verifiedChunks/$totalChunks chunks",
                                 )
                             }
-                            openHandles.values.forEach { it.sync() }
+                            val publishedPaths = ArrayList<String>(manifest.files.size)
+                            for (idx in manifest.files.indices) {
+                                val entry = manifest.files[idx]
+                                val handle = openHandles.remove(entry.fileIndex)
+                                    ?: return TransferResult.Failed("Missing file handle for ${entry.relativePath}")
+                                handle.sync()
+                                val committed = handle.commitFinal()
+                                runCatching { handle.close() }
+                                publishedPaths += committed ?: savedPaths[idx]
+                            }
                             resumeStore?.delete(manifest.transferId)
                             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                             val receivedThisSession = (bytesTransferred - resumedBytes).coerceAtLeast(0L)
@@ -547,17 +588,22 @@ class DropTransferEngine(
                                 chunksVerified = verifiedChunks,
                                 elapsedMs = elapsed,
                                 averageBytesPerSec = (receivedThisSession * 1000L) / elapsed,
-                                savedPaths = savedPaths,
+                                savedPaths = publishedPaths,
                             )
                         }
 
                         is DropFrame.Cancel -> {
                             resumeStore?.save(resumeState)
+                            resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
+                            runCatching {
+                                FrameCodec.writeFrame(output, DropFrame.Cancel(0, "Cancel acknowledged"), flush = true)
+                            }
                             return TransferResult.Cancelled(frame.reason.ifBlank { "Cancelled by sender" })
                         }
 
                         is DropFrame.ErrorFrame -> {
                             resumeStore?.save(resumeState)
+                            resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
                             return TransferResult.Failed(frame.message)
                         }
 
@@ -568,7 +614,10 @@ class DropTransferEngine(
                 bufferPool.release(chunkBuf)
             }
         } catch (t: Throwable) {
-            currentResume?.let { runCatching { resumeStore?.save(it) } }
+            currentResume?.let { state ->
+                runCatching { resumeStore?.save(state) }
+                currentDigests?.let { d -> runCatching { resumeStore?.saveChunkDigests(state.transferId, d) } }
+            }
             return if (cancelFlag.get()) {
                 TransferResult.Cancelled("Cancelled")
             } else {
@@ -587,6 +636,9 @@ class DropTransferEngine(
             state.fileBitmaps[entry.fileIndex]?.totalChunks == entry.chunkCount
         }
     }
+
+    private fun chunkKey(fileIndex: Int, chunkIndex: Int): Long =
+        (fileIndex.toLong() shl 32) or (chunkIndex.toLong() and 0xFFFFFFFFL)
 
     companion object {
         fun deriveDeterministicTransferId(

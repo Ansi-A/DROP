@@ -27,6 +27,12 @@ interface WritableFileHandle : Closeable {
      * Returns the final published path if renamed/published, or null if already at final path.
      */
     fun commitFinal(): String? = null
+
+    /**
+     * Deletes an uncommitted staged file or pending MediaStore entry when a transfer/upload is
+     * permanently aborted or discarded. No-op once [commitFinal] has succeeded.
+     */
+    fun discardUncommitted() {}
 }
 
 data class OutgoingFileSpec(
@@ -71,6 +77,7 @@ class LocalWritableHandle @JvmOverloads constructor(
     private val raf: RandomAccessFile
     private val channel get() = raf.channel
     override val existingLengthBytes: Long
+    private var committed = false
     private var closed = false
 
     init {
@@ -123,7 +130,15 @@ class LocalWritableHandle @JvmOverloads constructor(
         } catch (_: Throwable) {
             Files.move(file.toPath(), finalTarget.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
+        committed = true
         return finalTarget.absolutePath
+    }
+
+    override fun discardUncommitted() {
+        close()
+        if (!committed && publishTargetResolver != null) {
+            runCatching { file.delete() }
+        }
     }
 
     override fun close() {

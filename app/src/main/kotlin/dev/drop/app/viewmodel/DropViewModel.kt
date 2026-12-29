@@ -253,14 +253,29 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             setStatus(msg, StatusAction("Open Hotspot", SystemActionKind.OPEN_HOTSPOT_SETTINGS))
             return
         }
-        val recvDir = receivedRepository.receiveDirectories().firstOrNull()
-            ?: File(appContext.filesDir, "received")
+        val recvDir = File(appContext.cacheDir, "drop-staging").apply { mkdirs() }
         val server = dev.drop.app.transfer.WebDropServer(
             deviceName = _uiState.value.deviceName,
             receiveDir = recvDir,
             onEvent = { msg -> setStatus(msg) },
-            onFileUploaded = { f ->
-                receivedRepository.scanReceivedPaths(listOf(f.absolutePath))
+            uploadTargetFactory = { rawName, contentLength, uploadId ->
+                val freeBytes = appContext.cacheDir.usableSpace
+                if (freeBytes > 0L && contentLength > freeBytes - 32L * 1024L * 1024L) {
+                    throw dev.drop.app.transfer.WebDropServer.InsufficientStorageException(
+                        "File exceeds available storage on device",
+                    )
+                }
+                val (file, handle) = SafUriHelper.openReceiveTarget(
+                    context = appContext,
+                    relativeName = rawName,
+                    expectedSizeBytes = contentLength,
+                    transferIdHex = "webdrop",
+                    fileIndex = uploadId,
+                )
+                file.absolutePath to handle
+            },
+            onFileUploadedPath = { path ->
+                receivedRepository.scanReceivedPaths(listOf(path))
                 refreshReceivedFiles()
             },
         )
@@ -519,6 +534,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             maxLanes = 4,
                         )
                         var pcTransferIdHex = ""
+                        var pcTransferIdBytes: ByteArray? = null
+                        val pcPendingUris = java.util.concurrent.ConcurrentHashMap<Int, String>()
                         val result = multiLane.receiveFiles(
                             server = server,
                             primaryConnection = activeConn,
@@ -530,6 +547,11 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     entry.sizeBytes,
                                     transferIdHex = pcTransferIdHex,
                                     fileIndex = entry.fileIndex,
+                                    existingPendingUri = pcPendingUris[entry.fileIndex],
+                                    onPendingUriCreated = { uriStr ->
+                                        pcPendingUris[entry.fileIndex] = uriStr
+                                        pcTransferIdBytes?.let { tid -> resumeStore.savePendingUris(tid, pcPendingUris) }
+                                    },
                                 )
                                 file.absolutePath to handle
                             },
@@ -565,7 +587,10 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 if (approved) {
                                     peerTrustPolicy.approvePeer(peerFpHex)
+                                    pcTransferIdBytes = manifest.transferId
                                     pcTransferIdHex = dev.drop.protocol.ChunkHasher.toHex(manifest.transferId)
+                                    pcPendingUris.clear()
+                                    pcPendingUris.putAll(resumeStore.loadPendingUris(manifest.transferId))
                                     _uiState.update {
                                         it.copy(
                                             connectedPeerName = peerName,
@@ -590,6 +615,9 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             refreshReceivedFiles()
                             setStatus("Received ${result.totalFiles} file(s) from PC · 2-way session active")
                         } else if (result is TransferResult.Cancelled) {
+                            if (cancelFlag.get()) {
+                                cleanupCancelledPendingUris(pcTransferIdBytes, pcPendingUris)
+                            }
                             setStatus("Transfer cancelled: ${result.reason}")
                         }
                         _uiState.update {
@@ -1265,6 +1293,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             maxLanes = 4,
                         )
                         var recvTransferIdHex = ""
+                        var recvTransferIdBytes: ByteArray? = null
+                        val recvPendingUris = java.util.concurrent.ConcurrentHashMap<Int, String>()
                         val result = multiLane.receiveFiles(
                             server = server,
                             primaryConnection = activeConn,
@@ -1276,6 +1306,11 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                     entry.sizeBytes,
                                     transferIdHex = recvTransferIdHex,
                                     fileIndex = entry.fileIndex,
+                                    existingPendingUri = recvPendingUris[entry.fileIndex],
+                                    onPendingUriCreated = { uriStr ->
+                                        recvPendingUris[entry.fileIndex] = uriStr
+                                        recvTransferIdBytes?.let { tid -> resumeStore.savePendingUris(tid, recvPendingUris) }
+                                    },
                                 )
                                 file.absolutePath to handle
                             },
@@ -1312,7 +1347,10 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 if (approved) {
                                     peerTrustPolicy.approvePeer(peerFpHex)
+                                    recvTransferIdBytes = manifest.transferId
                                     recvTransferIdHex = dev.drop.protocol.ChunkHasher.toHex(manifest.transferId)
+                                    recvPendingUris.clear()
+                                    recvPendingUris.putAll(resumeStore.loadPendingUris(manifest.transferId))
                                     DropTransferService.updateProgress(
                                         appContext,
                                         "DROP Receiving",
@@ -1346,6 +1384,9 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             refreshReceivedFiles()
                             setStatus("Received ${result.totalFiles} file(s) · Still connected & ready for more")
                         } else if (result is TransferResult.Cancelled) {
+                            if (cancelFlag.get()) {
+                                cleanupCancelledPendingUris(recvTransferIdBytes, recvPendingUris)
+                            }
                             setStatus("Transfer cancelled: ${result.reason}")
                         }
                         _uiState.update {
@@ -1456,6 +1497,14 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 errorBanner = null,
             )
         }
+    }
+
+    /** FOR-03: Deletes uncommitted pending MediaStore entries and resume state on explicit user cancellation. */
+    private fun cleanupCancelledPendingUris(transferId: ByteArray?, pendingUris: Map<Int, String>) {
+        pendingUris.values.forEach { uriStr ->
+            runCatching { appContext.contentResolver.delete(Uri.parse(uriStr), null, null) }
+        }
+        transferId?.let { runCatching { resumeStore.delete(it) } }
     }
 
     private fun stopActiveWork() {

@@ -171,6 +171,14 @@ class MultiLaneTransferCoordinator(
             for (laneId in 1..desiredHelpers) {
                 runCatching {
                     val helperConn = openHelperConnection!!.invoke()
+                    // FOR-04: Pin every sender-side helper lane to the primary lane's TLS peer certificate fingerprint.
+                    // Never transmit frames or admit a helper connection whose peer identity differs from Lane 0.
+                    if (helperConn.peerFingerprintSha256.isEmpty() ||
+                        !helperConn.peerFingerprintSha256.contentEquals(primaryConnection.peerFingerprintSha256)
+                    ) {
+                        runCatching { helperConn.close() }
+                        return@runCatching
+                    }
                     val hIn = DataInputStream(BufferedInputStream(helperConn.inputStream, streamBufSize))
                     val hOut = DataOutputStream(BufferedOutputStream(helperConn.outputStream, streamBufSize))
                     FrameCodec.writeFrame(

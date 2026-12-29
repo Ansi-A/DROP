@@ -24,11 +24,14 @@ class ResumeStore(
         pruneStaleCheckpoints()
     }
 
-    /** Deletes abandoned `.resume`, `.digests`, and `.tmp` files older than [maxAgeMs] (default 7 days). */
+    /** Deletes abandoned `.resume`, `.digests`, `.uris`, and `.tmp` files older than [maxAgeMs] (default 7 days). */
     fun pruneStaleCheckpoints(maxAgeMs: Long = 7L * 24 * 60 * 60 * 1000) {
         val cutoff = System.currentTimeMillis() - maxAgeMs
         directory.listFiles()?.forEach { f ->
-            val isCheckpoint = f.name.endsWith(".resume") || f.name.endsWith(".digests") || f.name.endsWith(".tmp")
+            val isCheckpoint = f.name.endsWith(".resume") ||
+                f.name.endsWith(".digests") ||
+                f.name.endsWith(".uris") ||
+                f.name.endsWith(".tmp")
             if (f.isFile && isCheckpoint && f.lastModified() < cutoff) {
                 runCatching { f.delete() }
             }
@@ -79,9 +82,43 @@ class ResumeStore(
         atomicWrite(digestsFile(transferId), baos.toByteArray())
     }
 
+    fun loadPendingUris(transferId: ByteArray): MutableMap<Int, String> {
+        val file = pendingUrisFile(transferId)
+        if (!file.exists()) return HashMap()
+        return runCatching {
+            val inp = DataInputStream(ByteArrayInputStream(file.readBytes()))
+            val count = inp.readInt()
+            if (count < 0 || count > 100_000) return@runCatching HashMap()
+            val map = HashMap<Int, String>(count.coerceAtMost(256))
+            repeat(count) {
+                val fileIndex = inp.readInt()
+                val uri = inp.readUTF()
+                if (uri.isNotBlank()) map[fileIndex] = uri
+            }
+            map
+        }.getOrElse { HashMap() }
+    }
+
+    fun savePendingUris(transferId: ByteArray, uris: Map<Int, String>) {
+        if (uris.isEmpty()) {
+            pendingUrisFile(transferId).delete()
+            return
+        }
+        directory.mkdirs()
+        val baos = ByteArrayOutputStream(64 + uris.size * 64)
+        val out = DataOutputStream(baos)
+        out.writeInt(uris.size)
+        for ((fileIndex, uri) in uris) {
+            out.writeInt(fileIndex)
+            out.writeUTF(uri)
+        }
+        atomicWrite(pendingUrisFile(transferId), baos.toByteArray())
+    }
+
     fun delete(transferId: ByteArray) {
         stateFile(transferId).delete()
         digestsFile(transferId).delete()
+        pendingUrisFile(transferId).delete()
     }
 
     private fun atomicWrite(target: File, bytes: ByteArray) {
@@ -98,4 +135,7 @@ class ResumeStore(
 
     private fun digestsFile(transferId: ByteArray): File =
         File(directory, "${ChunkHasher.toHex(transferId)}.digests")
+
+    private fun pendingUrisFile(transferId: ByteArray): File =
+        File(directory, "${ChunkHasher.toHex(transferId)}.uris")
 }
