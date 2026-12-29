@@ -237,6 +237,7 @@ fun DropAppRoot(
                             onRequestAllPermissions = onRequestAllPermissions,
                             onOpenPcTransfer = { showPcSheet = true },
                             onStartWebDrop = onStartWebDrop,
+                            onToggleAutoAccept = onToggleAutoAccept,
                             onOpenPrivacyInfo = { showPrivacySheet = true },
                             benchmarkSlot = benchmarkSlot,
                         )
@@ -582,6 +583,7 @@ private fun HomeScreen(
     onRequestAllPermissions: () -> Unit,
     onOpenPcTransfer: () -> Unit,
     onStartWebDrop: () -> Unit,
+    onToggleAutoAccept: () -> Unit,
     onOpenPrivacyInfo: () -> Unit,
     benchmarkSlot: (@Composable () -> Unit)?,
 ) {
@@ -802,6 +804,43 @@ private fun HomeScreen(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Instant Auto-Accept toggle right on HomeScreen (applies to USB-C, PC, and Phone transfers)
+            Surface(
+                onClick = onToggleAutoAccept,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, if (state.autoAcceptIncoming) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AUTO-ACCEPT INCOMING",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp,
+                        )
+                        Text(
+                            text = if (state.autoAcceptIncoming) "ON · USB-C, PC & Phone transfers start immediately"
+                            else "OFF · Ask before receiving from new devices",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = state.autoAcceptIncoming,
+                        onCheckedChange = { onToggleAutoAccept() },
+                    )
+                }
+            }
+
             Surface(
                 onClick = onOpenReceived,
                 color = MaterialTheme.colorScheme.surface,
