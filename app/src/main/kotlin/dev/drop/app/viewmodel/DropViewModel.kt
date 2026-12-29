@@ -185,6 +185,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 dev.drop.app.transfer.SafeFileNaming.cleanupStalePartials(File(appContext.cacheDir, "drop-resume"))
             }
         }
+        // Keep port 44589 ready immediately so Laptop -> Android USB-C works for the very first file.
+        ensurePcBackchannelListener()
     }
 
     fun refreshPermissionIndicators() {
@@ -1522,6 +1524,11 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun returnHome() {
+        // If user opened Received Files from an active WebDrop session, return to WebDrop without stopping the server.
+        if (_uiState.value.screen == DropScreen.RECEIVED_FILES && activeWebDrop != null) {
+            _uiState.update { it.copy(screen = DropScreen.WEBDROP, errorBanner = null) }
+            return
+        }
         cancelFlag.set(true)
         approvalDeferred?.complete(false)
         approvalDeferred = null
@@ -1541,6 +1548,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 errorBanner = null,
             )
         }
+        // Re-arm port 44589 so PC -> Android USB-C can send files anytime DROP is open on Home.
+        ensurePcBackchannelListener()
     }
 
     /** FOR-03: Deletes uncommitted pending MediaStore entries and resume state on explicit user cancellation. */

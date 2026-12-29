@@ -87,10 +87,12 @@ private class DropDesktopFrame : JFrame("DROP") {
             "</body></html>",
     )
 
-    // 3 Bold Mode Buttons: PHONE (QR) · USB-C · PC / WEB
+    // 4 Separate Vertical Sidebar Mode Buttons
     private lateinit var wirelessTabBtn: JButton
     private lateinit var usbTabBtn: JButton
-    private lateinit var pcWebTabBtn: JButton
+    private lateinit var pcTabBtn: JButton
+    private lateinit var webDropTabBtn: JButton
+    private val webDropLogModel = DefaultListModel<String>()
 
     private var lastEndpointHost: String = "127.0.0.1"
     private var lastEndpointPort: Int = 0
@@ -191,28 +193,27 @@ private class DropDesktopFrame : JFrame("DROP") {
     init {
         defaultCloseOperation = WindowConstants.EXIT_ON_CLOSE
         iconImage = renderDropLogoImage(64)
-        minimumSize = Dimension(480, 700)
-        size = Dimension(510, 740)
+        minimumSize = Dimension(780, 620)
+        size = Dimension(920, 680)
         setLocationRelativeTo(null)
         contentPane.background = BG_BLACK
         layout = BorderLayout()
 
-        add(buildHeader(), BorderLayout.NORTH)
+        add(buildSidebar(), BorderLayout.WEST)
 
-        val pcWebScroll = JScrollPane(buildPcWebPanel()).apply {
-            border = BorderFactory.createEmptyBorder()
-            viewport.background = BG_BLACK
+        cardHost.add(wrapCenteredStage(buildPairQrPanel()), "PAIR")
+        cardHost.add(wrapCenteredStage(buildConnectedSessionPanel()), "SESSION")
+        cardHost.add(wrapCenteredStage(buildUsbPanel()), "USB")
+        cardHost.add(wrapCenteredStage(buildPcToPcPanel()), "PC")
+        cardHost.add(wrapCenteredStage(buildWebDropPanel()), "WEBDROP")
+        cardHost.add(wrapCenteredStage(buildProgressPanel()), "PROGRESS")
+
+        val rightStage = JPanel(BorderLayout()).apply {
             background = BG_BLACK
-            horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-            verticalScrollBarPolicy = javax.swing.ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
-            verticalScrollBar.unitIncrement = 16
+            add(buildTopErrorHost(), BorderLayout.NORTH)
+            add(cardHost, BorderLayout.CENTER)
         }
-        cardHost.add(buildPairQrPanel(), "PAIR")
-        cardHost.add(buildConnectedSessionPanel(), "SESSION")
-        cardHost.add(buildUsbPanel(), "USB")
-        cardHost.add(pcWebScroll, "PCWEB")
-        cardHost.add(buildProgressPanel(), "PROGRESS")
-        add(cardHost, BorderLayout.CENTER)
+        add(rightStage, BorderLayout.CENTER)
         add(buildStatusBar(), BorderLayout.SOUTH)
 
         startReceiverMode()
@@ -229,119 +230,44 @@ private class DropDesktopFrame : JFrame("DROP") {
         })
     }
 
-    private fun buildHeader(): JPanel {
-        val outer = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+    /** Wraps any content panel in a centered max-width (600px) scrollable container so maximized windows stay crisp. */
+    private fun wrapCenteredStage(inner: JPanel): JScrollPane {
+        val wrapper = JPanel(java.awt.GridBagLayout()).apply {
             background = BG_BLACK
-            border = BorderFactory.createEmptyBorder(16, 20, 10, 20)
+            border = BorderFactory.createEmptyBorder(24, 28, 24, 28)
         }
-
-        val brandRow = JPanel(FlowLayout(FlowLayout.LEFT, 10, 0)).apply { background = BG_BLACK }
-        brandRow.add(DropLogoPanel().apply { preferredSize = Dimension(32, 32) })
-        val titleCol = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        val gbc = java.awt.GridBagConstraints().apply {
+            gridx = 0
+            gridy = 0
+            weightx = 1.0
+            weighty = 1.0
+            anchor = java.awt.GridBagConstraints.NORTH
+            fill = java.awt.GridBagConstraints.NONE
+        }
+        val holder = JPanel(BorderLayout()).apply {
             background = BG_BLACK
+            preferredSize = Dimension(560, inner.preferredSize.height.coerceAtLeast(520))
+            maximumSize = Dimension(600, Integer.MAX_VALUE)
+            add(inner, BorderLayout.NORTH)
         }
-        titleCol.add(JLabel("DROP").apply {
-            foreground = FG_WHITE
-            font = Font(Font.SANS_SERIF, Font.BOLD, 22)
-        })
-        titleCol.add(JLabel("OFFLINE · DIRECT · 2-WAY").apply {
-            foreground = FG_MUTED
-            font = Font(Font.MONOSPACED, Font.PLAIN, 10)
-        })
-        brandRow.add(titleCol)
-
-        val infoBtn = outlineButton("i") {
-            JOptionPane.showMessageDialog(
-                this,
-                "DROP Desktop (Windows · Linux · macOS)\n\n" +
-                    "• 100% Offline, zero analytics, zero ads, open source.\n" +
-                    "• For max wireless speed (20–40+ MB/s): turn on Mobile Hotspot\n" +
-                    "  on your phone and connect this PC to it.\n" +
-                    "• Scan once -> send & receive both ways seamlessly.\n" +
-                    "• Files save to: ${controller.receiveDir.absolutePath}",
-                "About DROP",
-                JOptionPane.INFORMATION_MESSAGE,
-            )
-        }.apply {
-            preferredSize = Dimension(36, 32)
-            toolTipText = "About DROP & Receive Folder"
-        }
-
-        val topRow = JPanel(BorderLayout()).apply {
+        wrapper.add(holder, gbc)
+        return JScrollPane(wrapper).apply {
+            border = BorderFactory.createEmptyBorder()
+            viewport.background = BG_BLACK
             background = BG_BLACK
-            maximumSize = Dimension(Integer.MAX_VALUE, 40)
+            horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+            verticalScrollBarPolicy = javax.swing.ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
         }
-        topRow.add(brandRow, BorderLayout.WEST)
-        topRow.add(infoBtn, BorderLayout.EAST)
+    }
 
-        // Clean Live Network / Hotspot Banner
-        val netBanner = JPanel(BorderLayout(10, 0)).apply {
-            background = SURFACE
-            border = BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(BORDER_COL, 1),
-                BorderFactory.createEmptyBorder(9, 12, 9, 10),
-            )
-            maximumSize = Dimension(Integer.MAX_VALUE, 74)
-        }
-        val netTextCol = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            background = SURFACE
-        }
-        netTextCol.add(netHeadlineLabel)
-        netTextCol.add(Box.createVerticalStrut(3))
-        netTextCol.add(netAdviceLabel)
-
-        val switchNetBtn = outlineButton("Wi-Fi") {
-            val opened = controller.openOsWifiSettings()
-            setStatus(
-                if (opened) "Connect to your phone's Mobile Hotspot — QR updates automatically" else "Open your OS Wi-Fi menu and connect to your phone's Hotspot",
-            )
-        }.apply { toolTipText = "Open OS Wi-Fi settings to connect to your phone's Hotspot" }
-        netBanner.add(netTextCol, BorderLayout.CENTER)
-        netBanner.add(switchNetBtn, BorderLayout.EAST)
-
-        // 3 Bold Mode Buttons
-        wirelessTabBtn = primaryButton("PHONE (QR)") { showWirelessView() }.apply {
-            toolTipText = "Pair with Android over Wi-Fi or Hotspot via QR code"
-        }
-        usbTabBtn = outlineButton("USB-C CABLE") {
-            onUsbTab = true
-            refreshUsbDevicesAsync()
-            setActiveMode(1)
-            cardLayout.show(cardHost, "USB")
-        }.apply {
-            toolTipText = "High-speed 2-way cable transfer over USB-C (no Wi-Fi needed)"
-        }
-        pcWebTabBtn = outlineButton("PC & WEBDROP") {
-            onUsbTab = false
-            setActiveMode(2)
-            cardLayout.show(cardHost, "PCWEB")
-        }.apply {
-            toolTipText = "Connect to another PC or share with iPhone/iPad/any browser (WebDrop)"
-        }
-        val navRow = JPanel(GridLayout(1, 3, 8, 0)).apply {
-            background = BG_BLACK
-            maximumSize = Dimension(Integer.MAX_VALUE, 42)
-        }
-        navRow.add(wirelessTabBtn)
-        navRow.add(usbTabBtn)
-        navRow.add(pcWebTabBtn)
-
-        outer.add(topRow)
-        outer.add(Box.createVerticalStrut(12))
-        outer.add(netBanner)
-        outer.add(Box.createVerticalStrut(10))
-        outer.add(navRow)
-
-        errorCardPanel = JPanel(BorderLayout(10, 0)).apply {
+    private fun buildTopErrorHost(): JPanel {
+        errorCardPanel = JPanel(BorderLayout(12, 0)).apply {
             background = SURFACE_HI
             border = BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(FG_WHITE, 1),
-                BorderFactory.createEmptyBorder(10, 12, 10, 10),
+                BorderFactory.createMatteBorder(0, 0, 1, 0, FG_WHITE),
+                BorderFactory.createEmptyBorder(12, 24, 12, 24),
             )
-            maximumSize = Dimension(Integer.MAX_VALUE, 110)
             isVisible = false
         }
         val errCol = JPanel().apply {
@@ -354,16 +280,166 @@ private class DropDesktopFrame : JFrame("DROP") {
         val dismissErrBtn = outlineButton("OK") { errorCardPanel.isVisible = false }
         errorCardPanel.add(errCol, BorderLayout.CENTER)
         errorCardPanel.add(dismissErrBtn, BorderLayout.EAST)
-
-        outer.add(Box.createVerticalStrut(8))
-        outer.add(errorCardPanel)
-        return outer
+        return errorCardPanel
     }
+
+    private fun buildSidebar(): JPanel {
+        val sidebar = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE
+            preferredSize = Dimension(245, 680)
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(0, 0, 0, 1, BORDER_COL),
+                BorderFactory.createEmptyBorder(20, 16, 16, 16),
+            )
+        }
+
+        val brandRow = JPanel(FlowLayout(FlowLayout.LEFT, 10, 0)).apply {
+            background = SURFACE
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(220, 44)
+        }
+        brandRow.add(DropLogoPanel().apply { preferredSize = Dimension(32, 32) })
+        val titleCol = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE
+        }
+        titleCol.add(JLabel("DROP").apply {
+            foreground = FG_WHITE
+            font = Font(Font.SANS_SERIF, Font.BOLD, 22)
+        })
+        titleCol.add(JLabel("OFFLINE · DIRECT · 2-WAY").apply {
+            foreground = FG_MUTED
+            font = Font(Font.MONOSPACED, Font.PLAIN, 9)
+        })
+        brandRow.add(titleCol)
+
+        val navHeader = JLabel("MODES").apply {
+            foreground = FG_MUTED
+            font = Font(Font.MONOSPACED, Font.BOLD, 10)
+            alignmentX = LEFT_ALIGNMENT
+            border = BorderFactory.createEmptyBorder(18, 4, 8, 0)
+        }
+
+        // 4 Separate Vertical Mode Buttons
+        wirelessTabBtn = sidebarModeButton("PHONE (QR)", "Android Wi-Fi / Hotspot") {
+            showWirelessView()
+        }
+        usbTabBtn = sidebarModeButton("USB-C CABLE", "2-Way Wired Turbo") {
+            onUsbTab = true
+            refreshUsbDevicesAsync()
+            setActiveMode(1)
+            cardLayout.show(cardHost, "USB")
+        }
+        pcTabBtn = sidebarModeButton("PC TO PC", "LAN Radar & Direct IP") {
+            onUsbTab = false
+            setActiveMode(2)
+            cardLayout.show(cardHost, "PC")
+        }
+        webDropTabBtn = sidebarModeButton("WEB DROP", "iPhone · iPad · Browser") {
+            onUsbTab = false
+            setActiveMode(3)
+            cardLayout.show(cardHost, "WEBDROP")
+        }
+
+        // Sidebar Footer: Network Status + Always-Accessible Receive Folder + About
+        val netCard = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE_HI
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER_COL, 1),
+                BorderFactory.createEmptyBorder(10, 10, 10, 10),
+            )
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(220, 96)
+        }
+        netHeadlineLabel.alignmentX = LEFT_ALIGNMENT
+        netHeadlineLabel.font = Font(Font.SANS_SERIF, Font.BOLD, 11)
+        val wifiBtn = outlineButton("Wi-Fi Settings") {
+            val opened = controller.openOsWifiSettings()
+            setStatus(
+                if (opened) "Connect to your phone's Mobile Hotspot — QR updates automatically"
+                else "Open your OS Wi-Fi menu and connect to your phone's Hotspot",
+            )
+        }.apply {
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(196, 30)
+            font = Font(Font.SANS_SERIF, Font.BOLD, 11)
+            toolTipText = "Open OS Wi-Fi settings"
+        }
+        netCard.add(netHeadlineLabel)
+        netCard.add(Box.createVerticalStrut(6))
+        netCard.add(wifiBtn)
+
+        val folderBtn = outlineButton("OPEN DOWNLOADS/DROP") {
+            controller.openReceiveFolder()
+        }.apply {
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(220, 38)
+            font = Font(Font.SANS_SERIF, Font.BOLD, 11)
+            toolTipText = "Open received files folder: ${controller.receiveDir.absolutePath}"
+        }
+        val folderPathHint = JLabel(truncateName(controller.receiveDir.absolutePath, 28)).apply {
+            foreground = FG_MUTED
+            font = Font(Font.MONOSPACED, Font.PLAIN, 9)
+            alignmentX = LEFT_ALIGNMENT
+            border = BorderFactory.createEmptyBorder(4, 2, 0, 0)
+        }
+
+        val infoBtn = outlineButton("About DROP") {
+            JOptionPane.showMessageDialog(
+                this,
+                "DROP Desktop (Windows · Linux · macOS)\n\n" +
+                    "• 100% Offline, zero analytics, zero ads, open source.\n" +
+                    "• 4 Modes: Phone (QR), USB-C Cable, PC to PC, and WebDrop.\n" +
+                    "• All received files save to:\n  ${controller.receiveDir.absolutePath}",
+                "About DROP",
+                JOptionPane.INFORMATION_MESSAGE,
+            )
+        }.apply {
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(220, 32)
+            font = Font(Font.SANS_SERIF, Font.PLAIN, 11)
+        }
+
+        sidebar.add(brandRow)
+        sidebar.add(navHeader)
+        sidebar.add(wirelessTabBtn)
+        sidebar.add(Box.createVerticalStrut(8))
+        sidebar.add(usbTabBtn)
+        sidebar.add(Box.createVerticalStrut(8))
+        sidebar.add(pcTabBtn)
+        sidebar.add(Box.createVerticalStrut(8))
+        sidebar.add(webDropTabBtn)
+        sidebar.add(Box.createVerticalGlue())
+        sidebar.add(netCard)
+        sidebar.add(Box.createVerticalStrut(10))
+        sidebar.add(folderBtn)
+        sidebar.add(folderPathHint)
+        sidebar.add(Box.createVerticalStrut(8))
+        sidebar.add(infoBtn)
+        return sidebar
+    }
+
+    private fun sidebarModeButton(title: String, subtitle: String, onClick: () -> Unit): JButton =
+        JButton("<html><div style='text-align:left'><b>$title</b><br><span style='font-size:9px'>$subtitle</span></div></html>").apply {
+            isFocusPainted = false
+            horizontalAlignment = SwingConstants.LEFT
+            alignmentX = LEFT_ALIGNMENT
+            font = Font(Font.SANS_SERIF, Font.PLAIN, 12)
+            cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+            maximumSize = Dimension(220, 50)
+            preferredSize = Dimension(212, 50)
+            toolTipText = "$title — $subtitle"
+            styleAsOutline(this)
+            addActionListener { onClick() }
+        }
 
     private fun setActiveMode(modeIdx: Int) {
         if (modeIdx == 0) styleAsPrimary(wirelessTabBtn) else styleAsOutline(wirelessTabBtn)
         if (modeIdx == 1) styleAsPrimary(usbTabBtn) else styleAsOutline(usbTabBtn)
-        if (modeIdx == 2) styleAsPrimary(pcWebTabBtn) else styleAsOutline(pcWebTabBtn)
+        if (modeIdx == 2) styleAsPrimary(pcTabBtn) else styleAsOutline(pcTabBtn)
+        if (modeIdx == 3) styleAsPrimary(webDropTabBtn) else styleAsOutline(webDropTabBtn)
     }
 
     private fun setActiveTab(wireless: Boolean) {
@@ -380,59 +456,99 @@ private class DropDesktopFrame : JFrame("DROP") {
         }
     }
 
-    private fun buildPcWebPanel(): JPanel {
+    /** Dedicated PC-to-PC screen (completely separate from WebDrop & USB-C). */
+    private fun buildPcToPcPanel(): JPanel {
         val panel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             background = BG_BLACK
-            border = BorderFactory.createEmptyBorder(14, 22, 16, 22)
         }
 
-        // Card 1: PC-to-PC (LAN Radar + Manual IP)
-        val pcCard = JPanel().apply {
+        val heading = JLabel("PC TO PC · DIRECT 2-WAY").apply {
+            foreground = FG_WHITE
+            font = Font(Font.SANS_SERIF, Font.BOLD, 20)
+            alignmentX = LEFT_ALIGNMENT
+        }
+        val sub = JLabel("Transfer files between Windows, Linux, and macOS over Wi-Fi, Ethernet, or Hotspot.").apply {
+            foreground = FG_MUTED
+            font = Font(Font.SANS_SERIF, Font.PLAIN, 12)
+            alignmentX = LEFT_ALIGNMENT
+        }
+
+        val card = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             background = SURFACE
             border = BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER_COL, 1),
-                BorderFactory.createEmptyBorder(14, 16, 14, 16),
+                BorderFactory.createEmptyBorder(20, 20, 20, 20),
             )
-            maximumSize = Dimension(Integer.MAX_VALUE, 140)
             alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(560, 240)
         }
-        pcCard.add(JLabel("PC ↔ PC · DIRECT 2-WAY").apply {
-            foreground = FG_WHITE
-            font = Font(Font.MONOSPACED, Font.BOLD, 13)
-            alignmentX = LEFT_ALIGNMENT
-        })
-        pcCard.add(Box.createVerticalStrut(4))
-        pcCard.add(JLabel(
-            "<html><body style='width:370px;color:#9E9E9E;font-family:monospace;font-size:11px'>" +
-                "Auto-discovers nearby DROP PCs on the same Wi-Fi, Hotspot, or Ethernet — or connect by IP with 6-digit SAS verification." +
+        val desc = JLabel(
+            "<html><body style='width:480px;color:#CCCCCC;font-family:sans-serif;font-size:12px'>" +
+                "1. Open DROP on the other PC on the same Wi-Fi, Ethernet, or Phone Hotspot.<br><br>" +
+                "2. Click <b>Connect to Another PC</b> below to pick an auto-discovered PC or enter its IP.<br><br>" +
+                "3. Verify the <b>6-digit SAS code</b> on both screens to unlock 2-way encrypted transfers." +
                 "</body></html>",
-        ).apply { alignmentX = LEFT_ALIGNMENT })
-        pcCard.add(Box.createVerticalStrut(10))
+        ).apply { alignmentX = LEFT_ALIGNMENT }
+
         connectPcBtn = primaryButton("CONNECT TO ANOTHER PC") { promptAndPairAnotherPc() }.apply {
-            maximumSize = Dimension(420, 40)
+            maximumSize = Dimension(500, 46)
             alignmentX = LEFT_ALIGNMENT
         }
-        pcCard.add(connectPcBtn)
 
-        // Card 2: Inline WebDrop (iPhone / Any Browser — No App Needed)
+        card.add(desc)
+        card.add(Box.createVerticalStrut(18))
+        card.add(connectPcBtn)
+
+        panel.add(heading)
+        panel.add(Box.createVerticalStrut(6))
+        panel.add(sub)
+        panel.add(Box.createVerticalStrut(18))
+        panel.add(card)
+        return panel
+    }
+
+    /** Dedicated WebDrop screen (iPhone / iPad / Any Browser — completely separate from PC & Cable). */
+    private fun buildWebDropPanel(): JPanel {
+        val panel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = BG_BLACK
+        }
+
+        val heading = JLabel("WEB DROP · BROWSER MODE").apply {
+            foreground = FG_WHITE
+            font = Font(Font.SANS_SERIF, Font.BOLD, 20)
+            alignmentX = LEFT_ALIGNMENT
+        }
+        val sub = JLabel("Send & receive files with any iPhone, iPad, or laptop browser — zero app install needed.").apply {
+            foreground = FG_MUTED
+            font = Font(Font.SANS_SERIF, Font.PLAIN, 12)
+            alignmentX = LEFT_ALIGNMENT
+        }
+
         val webCard = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             background = SURFACE
             border = BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER_COL, 1),
-                BorderFactory.createEmptyBorder(14, 16, 14, 16),
+                BorderFactory.createEmptyBorder(20, 20, 20, 20),
             )
             alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(560, 560)
+        }
+        val webStateLabel = JLabel("STOPPED · CLICK START BELOW").apply {
+            foreground = FG_MUTED
+            font = Font(Font.MONOSPACED, Font.BOLD, 11)
+            alignmentX = CENTER_ALIGNMENT
         }
         val webQr = QrSwingPanel().apply {
-            preferredSize = Dimension(170, 170)
-            maximumSize = Dimension(170, 170)
+            preferredSize = Dimension(190, 190)
+            maximumSize = Dimension(190, 190)
             alignmentX = CENTER_ALIGNMENT
             isVisible = false
         }
-        val webUrlLabel = JLabel("Click Start WebDrop to generate an offline browser QR + link.").apply {
+        val webUrlLabel = JLabel("Open this link on your other device, or scan the QR using its camera.").apply {
             foreground = FG_MUTED
             font = Font(Font.MONOSPACED, Font.PLAIN, 11)
             alignmentX = CENTER_ALIGNMENT
@@ -448,18 +564,13 @@ private class DropDesktopFrame : JFrame("DROP") {
             if (chosen.isNotEmpty()) {
                 val specs = dev.drop.app.transfer.SafeFileNaming.expandFilesAndFolders(chosen)
                 srv.setSharedFiles(specs)
-                webUrlLabel.text = "Sharing ${specs.size} file(s) · ${srv.buildUrl(lastEndpointHost.ifBlank { "127.0.0.1" })}"
+                webUrlLabel.text = srv.buildUrl(lastEndpointHost.ifBlank { "127.0.0.1" })
                 setStatus("WebDrop sharing ${specs.size} file(s) to browser")
             }
         }.apply {
-            maximumSize = Dimension(420, 38)
+            maximumSize = Dimension(420, 40)
             alignmentX = CENTER_ALIGNMENT
             isVisible = false
-        }
-        val webStateLabel = JLabel("STOPPED").apply {
-            foreground = FG_MUTED
-            font = Font(Font.MONOSPACED, Font.BOLD, 11)
-            alignmentX = CENTER_ALIGNMENT
         }
         val copyWebLinkBtn = outlineButton("COPY LINK") {
             val srv = activeWebDrop ?: return@outlineButton
@@ -471,7 +582,7 @@ private class DropDesktopFrame : JFrame("DROP") {
             )
             setStatus("Copied WebDrop link to clipboard")
         }.apply {
-            maximumSize = Dimension(420, 34)
+            maximumSize = Dimension(420, 36)
             alignmentX = CENTER_ALIGNMENT
             isVisible = false
         }
@@ -494,7 +605,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                 }
             }
         }
-        startStopWebBtn = primaryButton("START BROWSER / IPHONE WEBDROP") {
+        startStopWebBtn = primaryButton("START WEBDROP SERVER") {
             if (activeWebDrop == null) {
                 val host = dev.drop.discovery.LocalNetworkUtil.findLocalIpv4Address()
                     ?: lastEndpointHost.takeIf { it.isNotBlank() && it != "127.0.0.1" }
@@ -506,7 +617,14 @@ private class DropDesktopFrame : JFrame("DROP") {
                     deviceName = controller.deviceName,
                     receiveDir = controller.receiveDir,
                     onEvent = { msg -> setStatus(msg) },
-                    onFileUploaded = { f -> addSessionLog("↓ WebDrop: ${f.name}") },
+                    onFileUploaded = { f ->
+                        val line = "↓ ${f.name}  (${DesktopTransferController.formatBytes(f.length())})"
+                        addSessionLog(line)
+                        SwingUtilities.invokeLater {
+                            webDropLogModel.add(0, line)
+                            if (webDropLogModel.size > 30) webDropLogModel.removeElementAt(webDropLogModel.size - 1)
+                        }
+                    },
                     onStateChanged = { snap ->
                         SwingUtilities.invokeLater {
                             val tp = snap.activeTransfer
@@ -548,47 +666,84 @@ private class DropDesktopFrame : JFrame("DROP") {
                 webQr.isVisible = false
                 addWebFilesBtn.isVisible = false
                 copyWebLinkBtn.isVisible = false
-                webStateLabel.text = "STOPPED"
+                webStateLabel.text = "STOPPED · CLICK START BELOW"
                 webStateLabel.foreground = FG_MUTED
                 webUrlLabel.foreground = FG_MUTED
-                webUrlLabel.text = "WebDrop stopped."
-                startStopWebBtn.text = "START BROWSER / IPHONE WEBDROP"
+                webUrlLabel.text = "Open this link on your other device, or scan the QR using its camera."
+                startStopWebBtn.text = "START WEBDROP SERVER"
                 styleAsPrimary(startStopWebBtn)
                 setStatus("WebDrop stopped")
             }
         }.apply {
-            maximumSize = Dimension(420, 42)
+            maximumSize = Dimension(420, 44)
             alignmentX = CENTER_ALIGNMENT
         }
 
-        webCard.add(JLabel("BROWSER / IPHONE · NO APP NEEDED").apply {
-            foreground = FG_WHITE
-            font = Font(Font.MONOSPACED, Font.BOLD, 13)
-            alignmentX = CENTER_ALIGNMENT
-        })
-        webCard.add(Box.createVerticalStrut(4))
-        webCard.add(JLabel("Open this link on your other device, or scan this QR using its camera.").apply {
-            foreground = FG_MUTED
-            font = Font(Font.MONOSPACED, Font.PLAIN, 10)
-            alignmentX = CENTER_ALIGNMENT
-        })
-        webCard.add(Box.createVerticalStrut(6))
         webCard.add(webStateLabel)
-        webCard.add(Box.createVerticalStrut(8))
+        webCard.add(Box.createVerticalStrut(12))
         webCard.add(webQr)
-        webCard.add(Box.createVerticalStrut(8))
+        webCard.add(Box.createVerticalStrut(10))
         webCard.add(webUrlLabel)
-        webCard.add(Box.createVerticalStrut(8))
+        webCard.add(Box.createVerticalStrut(14))
         webCard.add(copyWebLinkBtn)
         webCard.add(Box.createVerticalStrut(8))
         webCard.add(addWebFilesBtn)
-        webCard.add(Box.createVerticalStrut(6))
+        webCard.add(Box.createVerticalStrut(8))
         webCard.add(startStopWebBtn)
 
-        panel.add(pcCard)
-        panel.add(Box.createVerticalStrut(14))
+        val folderCard = JPanel(BorderLayout(10, 0)).apply {
+            background = SURFACE
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER_COL, 1),
+                BorderFactory.createEmptyBorder(12, 16, 12, 16),
+            )
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(560, 62)
+        }
+        val folderMeta = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE
+            add(JLabel("RECEIVED FILES SAVE TO").apply {
+                foreground = FG_MUTED
+                font = Font(Font.MONOSPACED, Font.BOLD, 10)
+            })
+            add(JLabel(controller.receiveDir.absolutePath).apply {
+                foreground = FG_WHITE
+                font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+            })
+        }
+        folderCard.add(folderMeta, BorderLayout.CENTER)
+        folderCard.add(outlineButton("OPEN FOLDER") { controller.openReceiveFolder() }, BorderLayout.EAST)
+
+        val logList = JList(webDropLogModel).apply {
+            background = SURFACE
+            foreground = FG_WHITE
+            font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+        }
+        val logScroll = JScrollPane(logList).apply {
+            border = BorderFactory.createTitledBorder(
+                BorderFactory.createLineBorder(BORDER_COL, 1),
+                "RECENT BROWSER TRANSFERS",
+                0,
+                0,
+                Font(Font.MONOSPACED, Font.PLAIN, 10),
+                FG_MUTED,
+            )
+            alignmentX = LEFT_ALIGNMENT
+            preferredSize = Dimension(560, 110)
+            maximumSize = Dimension(560, 120)
+            background = SURFACE
+        }
+
+        panel.add(heading)
+        panel.add(Box.createVerticalStrut(6))
+        panel.add(sub)
+        panel.add(Box.createVerticalStrut(16))
         panel.add(webCard)
-        panel.add(Box.createVerticalGlue())
+        panel.add(Box.createVerticalStrut(12))
+        panel.add(folderCard)
+        panel.add(Box.createVerticalStrut(10))
+        panel.add(logScroll)
         return panel
     }
 
@@ -949,17 +1104,42 @@ private class DropDesktopFrame : JFrame("DROP") {
                 "$m1<br>$m2</body></html>"
             setStatus(if (ok1 && ok2) "USB-C 2-Way Turbo active" else "$m1 | $m2")
             if (ok1 && ok2) {
-                onUsbTab = false
                 val phoneName = selectedDevice.model.ifBlank { "USB-C Phone" }
-                val session = DesktopTransferController.ConnectedPhoneSession(
-                    deviceName = phoneName,
-                    host = "127.0.0.1",
-                    port = UsbCBridge.USB_PC_TO_PHONE_PORT,
-                    viaUsbC = true,
-                    tlsProtocol = "TLSv1.3",
-                )
-                enterConnectedSession(session)
-                addSessionLog("USB-C 2-Way ready with $phoneName")
+                setStatus("Verifying DROP app on $phoneName over USB-C…")
+                usbConnectBtn.isEnabled = false
+                Thread(
+                    {
+                        val reachable = dev.drop.app.transfer.MultiLaneTransferCoordinator.pingPeer(
+                            host = "127.0.0.1",
+                            port = UsbCBridge.USB_PC_TO_PHONE_PORT,
+                            connectTimeoutMs = 2_000,
+                        )
+                        SwingUtilities.invokeLater {
+                            usbConnectBtn.isEnabled = true
+                            if (!reachable) {
+                                showActionableError(
+                                    "USB-C cable is bridged, but DROP is not open on $phoneName yet. Open DROP on your phone and click Connect again.",
+                                    isUsbC = true,
+                                )
+                                return@invokeLater
+                            }
+                            onUsbTab = false
+                            val session = DesktopTransferController.ConnectedPhoneSession(
+                                deviceName = phoneName,
+                                host = "127.0.0.1",
+                                port = UsbCBridge.USB_PC_TO_PHONE_PORT,
+                                viaUsbC = true,
+                                tlsProtocol = "TLSv1.3",
+                            )
+                            enterConnectedSession(session)
+                            addSessionLog("USB-C 2-Way live with $phoneName (send or receive immediately)")
+                        }
+                    },
+                    "drop-usb-verify-ping",
+                ).apply {
+                    isDaemon = true
+                    start()
+                }
             } else {
                 showActionableError(if (!ok1) m1 else m2, isUsbC = true)
             }

@@ -300,6 +300,7 @@ fun DropAppRoot(
                         DropScreen.WEBDROP -> WebDropScreen(
                             state = state,
                             onAddFiles = onPickFiles,
+                            onOpenReceived = onOpenReceived,
                             onStop = onStopWebDrop,
                         )
                     }
@@ -2253,6 +2254,7 @@ private fun ReceivedFilesScreen(
 private fun WebDropScreen(
     state: DropUiState,
     onAddFiles: () -> Unit,
+    onOpenReceived: () -> Unit,
     onStop: () -> Unit,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -2365,12 +2367,55 @@ private fun WebDropScreen(
             }
 
             Text(
-                text = if (state.selectedFiles.isEmpty()) "0 FILES SHARED TO BROWSER YET · TAP ADD FILES BELOW"
+                text = if (state.selectedFiles.isEmpty()) "0 FILES SHARED TO BROWSER · TAP ADD FILES BELOW"
                 else "${state.selectedFiles.size} FILE(S) READY FOR BROWSER DOWNLOAD",
                 style = MaterialTheme.typography.labelMedium,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            // Folder destination + quick link to open received files
+            Surface(
+                onClick = onOpenReceived,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(DropIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text(
+                                text = "SAVES TO: Downloads/DROP",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Tap to view ${state.receivedFiles.size} received file(s)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Text(
+                        text = "OPEN >",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
 
             // Recent browser transfer activity log
             val events = snap?.recentEvents.orEmpty().take(3)
