@@ -612,13 +612,14 @@ private class DropDesktopFrame : JFrame("DROP") {
                 isMultipleMode = true
                 isVisible = true
             }
-            val chosen = fd.files?.toList().orEmpty()
-            if (chosen.isNotEmpty()) {
-                val specs = dev.drop.app.transfer.SafeFileNaming.expandFilesAndFolders(chosen)
-                srv.setSharedFiles(specs)
-                webUrlLabel.text = srv.buildUrl(lastEndpointHost.ifBlank { "127.0.0.1" })
-                setStatus("WebDrop sharing ${specs.size} file(s) to browser")
-            }
+                val chosen = fd.files?.toList().orEmpty()
+                if (chosen.isNotEmpty()) {
+                    val specs = dev.drop.app.transfer.SafeFileNaming.expandFilesAndFolders(chosen)
+                    srv.setSharedFiles(specs)
+                    val host = dev.drop.discovery.LocalNetworkUtil.findLocalIpv4Address() ?: lastEndpointHost.ifBlank { "127.0.0.1" }
+                    webUrlLabel.text = "Laptop: ${srv.buildShortAddress(host)}   ·   PIN: ${srv.formattedPin}"
+                    setStatus("WebDrop sharing ${specs.size} file(s) to browser")
+                }
         }.apply {
             maximumSize = Dimension(420, 40)
             alignmentX = CENTER_ALIGNMENT
@@ -652,8 +653,8 @@ private class DropDesktopFrame : JFrame("DROP") {
                     webQr.setPayload(updatedUrl)
                     webQr.isVisible = true
                     webUrlLabel.foreground = FG_WHITE
-                    webUrlLabel.text = updatedUrl
-                    setStatus("Network changed · WebDrop link updated to $updatedUrl")
+                    webUrlLabel.text = "Laptop: ${srv.buildShortAddress(host)}   ·   PIN: ${srv.formattedPin}"
+                    setStatus("Network changed · WebDrop updated to ${srv.buildShortAddress(host)}")
                 }
             }
         }
@@ -697,23 +698,24 @@ private class DropDesktopFrame : JFrame("DROP") {
                         }
                     },
                 )
-                srv.start()
+                srv.startPreferred()
                 activeWebDrop = srv
                 webDropAdvertisedHost = host
                 val url = srv.buildUrl(host)
+                val shortAddr = srv.buildShortAddress(host)
                 webQr.setPayload(url)
                 webQr.isVisible = true
                 addWebFilesBtn.isVisible = true
                 copyWebLinkBtn.isVisible = true
                 webStateLabel.text = "SERVER ACTIVE · WAITING FOR BROWSER"
                 webUrlLabel.foreground = FG_WHITE
-                webUrlLabel.text = url
+                webUrlLabel.text = "Laptop: $shortAddr   ·   PIN: ${srv.formattedPin}"
                 startStopWebBtn.text = "STOP WEBDROP"
                 styleAsOutline(startStopWebBtn)
                 panel.revalidate()
                 panel.repaint()
                 cardHost.revalidate()
-                setStatus("WebDrop active — open link or scan QR in any browser")
+                setStatus("WebDrop active · Scan QR or open $shortAddr (PIN ${srv.formattedPin})")
             } else {
                 activeWebDrop?.stop()
                 activeWebDrop = null

@@ -88,4 +88,58 @@ class ForensicRepairPhase3Test {
         }
         assertEquals(WebDropPhase.STOPPED, server.currentSnapshot().phase)
     }
+
+    @Test
+    fun `Phase 3 - Short root URL serves offline 6-digit PIN gate with rate-limiting and HttpOnly session cookie`() {
+        val dir = Files.createTempDirectory("drop-phase3-pin").toFile()
+        val server = WebDropServer("PinHost", File(dir, "recv"))
+        val port = server.start(0)
+        try {
+            // 1. Root GET / returns zero-CDN monochrome PIN entry page (no file metadata leaked)
+            val pinHtml = URL("http://127.0.0.1:$port/").readText()
+            assertTrue(pinHtml.contains("6-digit PIN"), "Root must prompt for 6-digit PIN")
+            assertFalse(pinHtml.contains("https://"), "PIN page must have zero external HTTPS CDNs")
+            assertFalse(pinHtml.contains(server.sessionToken), "PIN page must NEVER leak the session token")
+
+            // 2. Wrong PIN returns 401
+            val wrongConn = URL("http://127.0.0.1:$port/auth").openConnection() as HttpURLConnection
+            wrongConn.requestMethod = "POST"
+            wrongConn.doOutput = true
+            val badPin = if (server.sessionPin == "000000") "111111" else "000000"
+            wrongConn.outputStream.use { it.write(badPin.toByteArray()) }
+            assertEquals(401, wrongConn.responseCode)
+            wrongConn.disconnect()
+
+            // 3. Correct 6-digit PIN returns 200 + HttpOnly cookie + redirect path
+            val okConn = URL("http://127.0.0.1:$port/auth").openConnection() as HttpURLConnection
+            okConn.requestMethod = "POST"
+            okConn.doOutput = true
+            okConn.outputStream.use { it.write(server.sessionPin.toByteArray()) }
+            assertEquals(200, okConn.responseCode)
+            val setCookie = okConn.getHeaderField("Set-Cookie").orEmpty()
+            assertTrue(setCookie.contains("drop_session=${server.sessionToken}"), "Missing session cookie")
+            assertTrue(setCookie.contains("HttpOnly"), "Session cookie must be HttpOnly")
+            val body = okConn.inputStream.bufferedReader().readText()
+            assertTrue(body.contains("\"redirect\":\"/${server.sessionToken}\""))
+            okConn.disconnect()
+
+            // 4. 5 consecutive wrong PINs trigger 429 lockout
+            repeat(5) {
+                val c = URL("http://127.0.0.1:$port/auth").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.outputStream.use { it.write(badPin.toByteArray()) }
+                assertEquals(401, c.responseCode)
+                c.disconnect()
+            }
+            val locked = URL("http://127.0.0.1:$port/auth").openConnection() as HttpURLConnection
+            locked.requestMethod = "POST"
+            locked.doOutput = true
+            locked.outputStream.use { it.write(server.sessionPin.toByteArray()) }
+            assertEquals(429, locked.responseCode, "6th attempt after 5 wrong PINs must be locked out with 429")
+            locked.disconnect()
+        } finally {
+            server.stop()
+        }
+    }
 }

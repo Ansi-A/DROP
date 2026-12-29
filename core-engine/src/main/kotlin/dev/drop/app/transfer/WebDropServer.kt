@@ -71,11 +71,14 @@ class WebDropServer(
     private val publishLock = Any()
     private val activeClients = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val recentEvents = java.util.concurrent.ConcurrentLinkedDeque<String>()
+    private val pinFailures = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
     private val workerPool = Executors.newFixedThreadPool(16) { r ->
         Thread(r, "drop-webdrop-worker").apply { isDaemon = true }
     }
 
     val sessionToken: String = generateToken()
+    val sessionPin: String = generatePin()
+    val formattedPin: String get() = "${sessionPin.substring(0, 3)} ${sessionPin.substring(3, 6)}"
     val port: Int get() = serverSocket?.localPort ?: 0
 
     fun setSharedFiles(files: List<OutgoingFileSpec>) {
@@ -147,6 +150,21 @@ class WebDropServer(
         )
     }
 
+    /**
+     * Binds preferred human-friendly port `8080` (falling back to `8081`, `8888`, or ephemeral `0`
+     * if occupied) so laptop users can type `<ip>:8080` easily and avoid strict ephemeral-port firewalls.
+     */
+    fun startPreferred(): Int {
+        for (candidate in PREFERRED_PORTS) {
+            val bound = runCatching { start(candidate) }.getOrNull()
+            if (bound != null && bound > 0) return bound
+            running.set(false)
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+        }
+        return start(0)
+    }
+
     fun start(bindPort: Int = 0): Int {
         if (running.getAndSet(true)) return port
         if (uploadTargetFactory == null) {
@@ -192,9 +210,13 @@ class WebDropServer(
 
     fun buildUrl(localHost: String): String = "http://$localHost:$port/$sessionToken"
 
+    /** Short laptop-friendly address (no 16-char token needed; opens the 6-digit PIN screen). */
+    fun buildShortAddress(localHost: String): String = "$localHost:$port"
+
     fun stop() {
         running.set(false)
         activeClients.clear()
+        pinFailures.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
         workerPool.shutdownNow()
@@ -240,6 +262,22 @@ class WebDropServer(
             val query = rawTarget.substringAfter('?', "")
             val prefix = "/$sessionToken"
 
+            // Laptop-friendly short entry: GET / opens the 6-digit PIN screen (or redirects if cookie is valid).
+            if (method == "GET" && (pathOnly == "/" || pathOnly.isEmpty())) {
+                if (hasValidSessionCookie(headers["cookie"])) {
+                    writeRedirect(out, prefix)
+                } else {
+                    writeSimpleResponse(out, 200, "OK", "text/html; charset=utf-8", renderPinHtml())
+                }
+                return
+            }
+
+            // 6-digit PIN verification endpoint (rate-limited: max 5 wrong tries -> 30s lockout).
+            if (method == "POST" && pathOnly == "/auth") {
+                handlePinAuth(s, inp, out, headers)
+                return
+            }
+
             if (pathOnly != prefix && !pathOnly.startsWith("$prefix/")) {
                 writeSimpleResponse(out, 403, "Forbidden", "text/plain", "Invalid or expired WebDrop session token.")
                 return
@@ -254,7 +292,14 @@ class WebDropServer(
                         recordEvent("Browser connected (${s.inetAddress?.hostAddress ?: "local"})")
                     }
                     emitState()
-                    writeSimpleResponse(out, 200, "OK", "text/html; charset=utf-8", renderHtml())
+                    writeSimpleResponse(
+                        out = out,
+                        code = 200,
+                        reason = "OK",
+                        contentType = "text/html; charset=utf-8",
+                        body = renderHtml(),
+                        extraHeaders = "Set-Cookie: drop_session=$sessionToken; Path=/; HttpOnly; SameSite=Strict\r\n",
+                    )
                 }
                 method == "GET" && subPath == "/heartbeat" -> {
                     touchClient(s, query)
@@ -727,13 +772,152 @@ class WebDropServer(
         """.trimIndent()
     }
 
-    private fun writeSimpleResponse(out: OutputStream, code: Int, reason: String, contentType: String, body: String) {
+    private fun hasValidSessionCookie(cookieHeader: String?): Boolean {
+        if (cookieHeader.isNullOrBlank()) return false
+        val expected = sessionToken.toByteArray(StandardCharsets.UTF_8)
+        for (part in cookieHeader.split(';')) {
+            val trimmed = part.trim()
+            if (trimmed.startsWith("drop_session=")) {
+                val candidate = trimmed.removePrefix("drop_session=").trim().toByteArray(StandardCharsets.UTF_8)
+                if (java.security.MessageDigest.isEqual(candidate, expected)) return true
+            }
+        }
+        return false
+    }
+
+    private fun handlePinAuth(socket: Socket, inp: InputStream, out: OutputStream, headers: Map<String, String>) {
+        val clientIp = socket.inetAddress?.hostAddress ?: "local"
+        val now = System.currentTimeMillis()
+        val prev = pinFailures[clientIp]
+        if (prev != null && prev.first >= MAX_PIN_ATTEMPTS && now < prev.second) {
+            val waitSec = ((prev.second - now) / 1000L).coerceAtLeast(1L)
+            writeSimpleResponse(
+                out,
+                429,
+                "Too Many Requests",
+                "application/json; charset=utf-8",
+                """{"ok":false,"error":"Too many wrong PINs. Wait ${waitSec}s and try again."}""",
+            )
+            return
+        }
+
+        val len = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 256)
+        val bodyBytes = ByteArray(len)
+        var read = 0
+        while (read < len) {
+            val n = inp.read(bodyBytes, read, len - read)
+            if (n <= 0) break
+            read += n
+        }
+        val body = String(bodyBytes, 0, read, StandardCharsets.UTF_8)
+        val submittedPin = body.filter { it.isDigit() }
+        val match = submittedPin.length == 6 && java.security.MessageDigest.isEqual(
+            submittedPin.toByteArray(StandardCharsets.UTF_8),
+            sessionPin.toByteArray(StandardCharsets.UTF_8),
+        )
+
+        if (match) {
+            pinFailures.remove(clientIp)
+            writeSimpleResponse(
+                out = out,
+                code = 200,
+                reason = "OK",
+                contentType = "application/json; charset=utf-8",
+                body = """{"ok":true,"redirect":"/$sessionToken"}""",
+                extraHeaders = "Set-Cookie: drop_session=$sessionToken; Path=/; HttpOnly; SameSite=Strict\r\n",
+            )
+        } else {
+            val priorCount = if (prev != null && now < prev.second) prev.first else 0
+            val nextCount = priorCount + 1
+            val lockUntil = if (nextCount >= MAX_PIN_ATTEMPTS) now + PIN_LOCKOUT_MS else now + 60_000L
+            pinFailures[clientIp] = nextCount to lockUntil
+            val remaining = (MAX_PIN_ATTEMPTS - nextCount).coerceAtLeast(0)
+            val errMsg = if (remaining == 0) "Too many wrong PINs. Locked for 30s." else "Wrong PIN ($remaining tries left)."
+            writeSimpleResponse(
+                out,
+                401,
+                "Unauthorized",
+                "application/json; charset=utf-8",
+                """{"ok":false,"error":"$errMsg"}""",
+            )
+        }
+    }
+
+    private fun renderPinHtml(): String = """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>DROP · Enter PIN</title>
+        <style>
+        *{box-sizing:border-box}
+        body{background:#000;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+        .box{width:100%;max-width:380px;border:1px solid #2a2a2a;background:#0c0c0c;border-radius:18px;padding:28px 22px;text-align:center}
+        .brand{font-size:26px;font-weight:900;letter-spacing:4px;margin-bottom:4px}
+        .sub{font-family:ui-monospace,monospace;font-size:11px;color:#8a8a8a;margin-bottom:22px}
+        .prompt{font-size:14px;color:#d4d4d4;margin-bottom:14px;line-height:1.4}
+        input{width:100%;background:#141414;border:1.5px solid #383838;color:#fff;font-family:ui-monospace,monospace;font-size:28px;font-weight:800;letter-spacing:8px;text-align:center;padding:14px 10px;border-radius:12px;outline:none}
+        input:focus{border-color:#fff}
+        button{width:100%;margin-top:14px;background:#fff;color:#000;border:none;border-radius:12px;padding:14px;font-weight:800;font-size:14px;letter-spacing:1.2px;cursor:pointer}
+        #err{margin-top:12px;font-family:ui-monospace,monospace;font-size:12px;color:#fca5a5;min-height:18px}
+        </style>
+        </head>
+        <body>
+        <div class="box">
+          <div class="brand">DROP</div>
+          <div class="sub">OFFLINE · WEBDROP · ${escapeHtml(deviceName).uppercase()}</div>
+          <div class="prompt">Enter the <b>6-digit PIN</b> shown on ${escapeHtml(deviceName)}</div>
+          <form onsubmit="go(event)">
+            <input id="p" type="tel" inputmode="numeric" maxlength="7" autocomplete="one-time-code" placeholder="000 000" autofocus>
+            <button type="submit">CONNECT</button>
+          </form>
+          <div id="err"></div>
+        </div>
+        <script>
+        async function go(e){
+          e.preventDefault();
+          const pin=document.getElementById('p').value.replace(/\D/g,'');
+          const err=document.getElementById('err');
+          if(pin.length!==6){err.textContent='Enter all 6 digits.';return;}
+          err.textContent='Verifying…';
+          try{
+            const r=await fetch('/auth',{method:'POST',headers:{'Content-Type':'text/plain'},body:pin});
+            const j=await r.json();
+            if(r.ok&&j.redirect){location.href=j.redirect;}
+            else{err.textContent=j.error||'Wrong PIN';}
+          }catch(_){err.textContent='Connection lost — check Wi-Fi/Hotspot';}
+        }
+        </script>
+        </body>
+        </html>
+    """.trimIndent()
+
+    private fun writeRedirect(out: OutputStream, location: String) {
+        val header = "HTTP/1.1 302 Found\r\n" +
+            "Location: $location\r\n" +
+            "Content-Length: 0\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(StandardCharsets.US_ASCII))
+        out.flush()
+    }
+
+    private fun writeSimpleResponse(
+        out: OutputStream,
+        code: Int,
+        reason: String,
+        contentType: String,
+        body: String,
+        extraHeaders: String = "",
+    ) {
         val bytes = body.toByteArray(StandardCharsets.UTF_8)
         val header = "HTTP/1.1 $code $reason\r\n" +
             "Content-Type: $contentType\r\n" +
             "Content-Length: ${bytes.size}\r\n" +
             "Cache-Control: no-store\r\n" +
             "X-Content-Type-Options: nosniff\r\n" +
+            extraHeaders +
             "Connection: close\r\n\r\n"
         out.write(header.toByteArray(StandardCharsets.US_ASCII))
         out.write(bytes)
@@ -783,9 +967,14 @@ class WebDropServer(
     companion object {
         private val RANDOM = SecureRandom()
         private const val ALPHABET = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private val PREFERRED_PORTS = intArrayOf(8080, 8081, 8888)
+        private const val MAX_PIN_ATTEMPTS = 5
+        private const val PIN_LOCKOUT_MS = 30_000L
 
         private fun generateToken(): String = buildString(16) {
             repeat(16) { append(ALPHABET[RANDOM.nextInt(ALPHABET.length)]) }
         }
+
+        private fun generatePin(): String = String.format("%06d", RANDOM.nextInt(1_000_000))
     }
 }

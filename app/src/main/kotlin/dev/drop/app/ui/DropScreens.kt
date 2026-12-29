@@ -2369,13 +2369,52 @@ private fun WebDropScreen(
             }
 
             if (webUrl.isNotBlank()) {
-                QrCodeCanvas(payload = webUrl, modifier = Modifier.size(196.dp))
+                QrCodeCanvas(payload = webUrl, modifier = Modifier.size(186.dp))
                 Text(
-                    text = webUrl,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
+                    text = "Scan QR on iPhone/Android for instant 1-tap open",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            // Easy Laptop Access card: short <IP>:8080 address + big 6-digit PIN
+            val shortAddr = state.webDropShortAddress.orEmpty()
+            val pin = state.webDropPin.orEmpty()
+            if (shortAddr.isNotBlank() && pin.isNotBlank()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onBackground),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "ON LAPTOP BROWSER (NO CAMERA NEEDED)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = shortAddr,
+                            fontSize = 18.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Black,
+                        )
+                        Text(
+                            text = "PIN: $pin",
+                            fontSize = 24.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 3.sp,
+                        )
+                    }
+                }
             }
 
             // Live transfer progress bar when a browser is actively uploading or downloading

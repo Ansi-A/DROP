@@ -122,6 +122,8 @@ data class DropUiState(
     val autoAcceptIncoming: Boolean = false,
     val isQrScannerOpen: Boolean = false,
     val webDropUrl: String? = null,
+    val webDropShortAddress: String? = null,
+    val webDropPin: String? = null,
     val webDropState: dev.drop.app.transfer.WebDropServer.WebDropStateSnapshot? = null,
     val discovery: DiscoveryState = DiscoveryState(),
     val pendingConnection: PendingConnectionInfo? = null,
@@ -288,18 +290,27 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             },
         )
         server.setSharedFiles(_uiState.value.selectedFiles)
-        server.start()
+        server.startPreferred()
         activeWebDrop = server
         val url = server.buildUrl(host)
+        val shortAddr = server.buildShortAddress(host)
         // FOR-07: Keep foreground service + WakeLock/WifiLock active while WebDrop serves browser transfers.
         DropTransferService.updateProgress(
             appContext,
             "DROP WebDrop Active",
-            "Browser link ready · $url",
+            "Browser: $shortAddr · PIN ${server.formattedPin}",
             0,
         )
-        _uiState.update { it.copy(screen = DropScreen.WEBDROP, webDropUrl = url, errorBanner = null) }
-        setStatus("WebDrop active · Scan QR or open $url in any browser")
+        _uiState.update {
+            it.copy(
+                screen = DropScreen.WEBDROP,
+                webDropUrl = url,
+                webDropShortAddress = shortAddr,
+                webDropPin = server.formattedPin,
+                errorBanner = null,
+            )
+        }
+        setStatus("WebDrop active · Scan QR on phone or open $shortAddr (PIN ${server.formattedPin}) on laptop")
 
         // FOR-08: Monitor Wi-Fi / Hotspot network changes and live-update the WebDrop URL & QR.
         var lastHost = host
@@ -316,10 +327,15 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                 } else if (currentHost != lastHost) {
                     lastHost = currentHost
                     val updatedUrl = server.buildUrl(currentHost)
+                    val updatedShort = server.buildShortAddress(currentHost)
                     _uiState.update {
-                        it.copy(webDropUrl = updatedUrl, errorBanner = null)
+                        it.copy(
+                            webDropUrl = updatedUrl,
+                            webDropShortAddress = updatedShort,
+                            errorBanner = null,
+                        )
                     }
-                    setStatus("Network changed · WebDrop QR & link updated to $updatedUrl")
+                    setStatus("Network changed · WebDrop updated to $updatedShort")
                 } else if (_uiState.value.errorBanner?.startsWith("Network offline") == true) {
                     _uiState.update { it.copy(errorBanner = null) }
                 }
@@ -339,6 +355,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 webDropUrl = null,
+                webDropShortAddress = null,
+                webDropPin = null,
                 webDropState = null,
                 screen = if (it.screen == DropScreen.WEBDROP) DropScreen.HOME else it.screen,
             )
