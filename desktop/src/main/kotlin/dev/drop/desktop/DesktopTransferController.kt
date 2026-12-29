@@ -361,11 +361,9 @@ class DesktopTransferController(
                         port = parsed.second
                     }
 
-                    val specs = files.filter { it.isFile && it.canRead() }.map { f ->
-                        OutgoingFileSpec(f.name, f.length()) { LocalReadableHandle(f) }
-                    }
+                    val specs = SafeFileNaming.expandFilesAndFolders(files)
                     if (specs.isEmpty()) {
-                        onFinished(TransferResult.Failed("No readable files selected."))
+                        onFinished(TransferResult.Failed("No readable files or folders selected."))
                         return@Thread
                     }
 

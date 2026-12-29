@@ -52,20 +52,22 @@ jobs:
           DROP_KEYSTORE_PASSWORD: ${{ secrets.DROP_KEYSTORE_PASSWORD }}
           DROP_KEY_ALIAS: ${{ secrets.DROP_KEY_ALIAS }}
           DROP_KEY_PASSWORD: ${{ secrets.DROP_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease :desktop:fatJar --max-workers=2
+        run: ./gradlew :app:assembleDirectRelease :app:assemblePlayRelease :desktop:fatJar --max-workers=2
 
       - name: Verify production APK signature via apksigner (v2/v3, non-debug)
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
           chmod +x scripts/verify-release-apk.sh
-          APK_FILE=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          ./scripts/verify-release-apk.sh "$APK_FILE"
+          for APK_FILE in app/build/outputs/apk/direct/release/*.apk app/build/outputs/apk/play/release/*.apk; do
+            ./scripts/verify-release-apk.sh "$APK_FILE"
+          done
 
       - name: Prepare release artifacts
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/*.apk dist/DROP-android-release.apk
+          cp app/build/outputs/apk/direct/release/*.apk dist/DROP-android-direct-release.apk
+          cp app/build/outputs/apk/play/release/*.apk dist/DROP-android-play-release.apk
           cp desktop/build/libs/DROP-desktop.jar dist/DROP-desktop-portable.jar
 
       - uses: actions/upload-artifact@v4

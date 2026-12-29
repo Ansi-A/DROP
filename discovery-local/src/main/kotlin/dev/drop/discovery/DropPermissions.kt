@@ -18,6 +18,7 @@ object DropPermissions {
     const val PERM_READ_MEDIA_IMAGES = "android.permission.READ_MEDIA_IMAGES"
     const val PERM_READ_MEDIA_VIDEO = "android.permission.READ_MEDIA_VIDEO"
     const val PERM_READ_MEDIA_AUDIO = "android.permission.READ_MEDIA_AUDIO"
+    const val PERM_READ_MEDIA_VISUAL_USER_SELECTED = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
     const val PERM_READ_EXTERNAL_STORAGE = Manifest.permission.READ_EXTERNAL_STORAGE
     const val PERM_BLUETOOTH_ADVERTISE = "android.permission.BLUETOOTH_ADVERTISE"
     const val PERM_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN"
@@ -48,10 +49,19 @@ object DropPermissions {
         }
 
     fun requiredMediaPermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> =
-        if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
-            listOf(PERM_READ_MEDIA_IMAGES, PERM_READ_MEDIA_VIDEO, PERM_READ_MEDIA_AUDIO)
-        } else {
-            listOf(PERM_READ_EXTERNAL_STORAGE)
+        when {
+            sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> listOf(
+                PERM_READ_MEDIA_IMAGES,
+                PERM_READ_MEDIA_VIDEO,
+                PERM_READ_MEDIA_AUDIO,
+                PERM_READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            sdkInt >= Build.VERSION_CODES.TIRAMISU -> listOf(
+                PERM_READ_MEDIA_IMAGES,
+                PERM_READ_MEDIA_VIDEO,
+                PERM_READ_MEDIA_AUDIO,
+            )
+            else -> listOf(PERM_READ_EXTERNAL_STORAGE)
         }
 
     fun requiredBlePermissions(sdkInt: Int = Build.VERSION.SDK_INT): List<String> =
@@ -79,6 +89,27 @@ object DropPermissions {
         sdkInt: Int = Build.VERSION.SDK_INT,
     ): Boolean = requiredMediaPermissions(sdkInt).any { perm ->
         ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /** True on Android 14+ (API 34+) when user granted partial photo/video selection instead of full gallery access. */
+    fun hasPartialMediaAccess(
+        context: Context,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Boolean {
+        if (sdkInt < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        val hasVisualSelected = ContextCompat.checkSelfPermission(
+            context,
+            PERM_READ_MEDIA_VISUAL_USER_SELECTED,
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasFullImages = ContextCompat.checkSelfPermission(
+            context,
+            PERM_READ_MEDIA_IMAGES,
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasFullVideos = ContextCompat.checkSelfPermission(
+            context,
+            PERM_READ_MEDIA_VIDEO,
+        ) == PackageManager.PERMISSION_GRANTED
+        return hasVisualSelected && !(hasFullImages && hasFullVideos)
     }
 
     fun hasDiscoveryPermissions(

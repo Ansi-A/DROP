@@ -91,7 +91,21 @@ private class DropDesktopFrame : JFrame("DROP") {
     private lateinit var wirelessTabBtn: JButton
     private lateinit var usbTabBtn: JButton
 
-    // QR Pair panel & Wi-Fi pre-flight gate
+    private var lastEndpointHost: String = "127.0.0.1"
+    private var lastEndpointPort: Int = 0
+    private var lastFingerprintPrefix: String = ""
+    private val lanRadar = DesktopLanRadar(
+        localDeviceName = controller.deviceName,
+        localTcpPortProvider = { lastEndpointPort },
+        localFingerprintPrefixProvider = { lastFingerprintPrefix },
+        onPeersChanged = { peers ->
+            SwingUtilities.invokeLater {
+                connectPcBtn.text = if (peers.isEmpty()) "Connect to PC" else "Connect PC (${peers.size})"
+            }
+        },
+    )
+    private lateinit var connectPcBtn: JButton
+    private var activeWebDrop: dev.drop.app.transfer.WebDropServer? = null
     private val qrPanel = QrSwingPanel()
     private lateinit var wifiOfflineGatePanel: JPanel
     private val recvEndpointLabel = JLabel("Starting TLS 1.3…").apply {
@@ -189,11 +203,14 @@ private class DropDesktopFrame : JFrame("DROP") {
         add(buildStatusBar(), BorderLayout.SOUTH)
 
         startReceiverMode()
+        lanRadar.start()
         showWirelessView()
         usbPollTimer.start()
 
         Runtime.getRuntime().addShutdownHook(Thread {
             usbPollTimer.stop()
+            lanRadar.stop()
+            activeWebDrop?.stop()
             controller.stopReceiving()
             UsbCBridge.clearTunnels()
         })
@@ -393,13 +410,21 @@ private class DropDesktopFrame : JFrame("DROP") {
             )
         }
 
+        connectPcBtn = outlineButton("Connect to PC") { promptAndPairAnotherPc() }
+        val webDropBtn = outlineButton("Browser / iPhone") { openWebDropDialog() }
+        val openFolderBtn = outlineButton("Open Downloads/DROP") { controller.openReceiveFolder() }
+
         val actionRow = JPanel(GridLayout(1, 2, 10, 0)).apply {
             background = BG_BLACK
-            maximumSize = Dimension(340, 40)
+            maximumSize = Dimension(380, 38)
+            alignmentX = CENTER_ALIGNMENT
+            add(connectPcBtn)
+            add(webDropBtn)
+        }
+        openFolderBtn.apply {
+            maximumSize = Dimension(380, 36)
             alignmentX = CENTER_ALIGNMENT
         }
-        actionRow.add(outlineButton("Connect to PC") { promptAndPairAnotherPc() })
-        actionRow.add(outlineButton("Open Downloads/DROP") { controller.openReceiveFolder() })
 
         panel.add(Box.createVerticalStrut(6))
         panel.add(hint)
@@ -408,30 +433,148 @@ private class DropDesktopFrame : JFrame("DROP") {
         panel.add(qrPanel)
         panel.add(Box.createVerticalStrut(12))
         panel.add(recvEndpointLabel)
-        panel.add(Box.createVerticalStrut(12))
+        panel.add(Box.createVerticalStrut(10))
         panel.add(autoAcceptCheck)
-        panel.add(Box.createVerticalStrut(14))
+        panel.add(Box.createVerticalStrut(12))
         panel.add(actionRow)
+        panel.add(Box.createVerticalStrut(8))
+        panel.add(openFolderBtn)
         panel.add(Box.createVerticalGlue())
         return panel
     }
 
-    private fun promptAndPairAnotherPc() {
-        val raw = JOptionPane.showInputDialog(
-            this,
-            "Enter the other PC's IP address (shown under its QR code)\nExample: 192.168.1.12 or 192.168.1.12:44589",
-            "Connect to Another PC (2-Way)",
-            JOptionPane.PLAIN_MESSAGE,
-        )?.trim() ?: return
-        if (raw.isEmpty()) return
-
-        val normalized = if (':' in raw || raw.startsWith("drop://", ignoreCase = true)) raw else "$raw:${UsbCBridge.USB_PORT}"
-        val parsed = DesktopTransferController.parseEndpointAllowingLocal(normalized)
-        if (parsed == null) {
-            showActionableError("Invalid PC address: $raw. Enter IP like 192.168.1.12", isUsbC = false)
-            return
+    private fun openWebDropDialog() {
+        val host = lastEndpointHost.ifBlank { "127.0.0.1" }
+        activeWebDrop?.stop()
+        val logLabel = JLabel("Scan QR on iPhone/iPad or open URL in any browser.").apply {
+            foreground = FG_MUTED
+            font = Font(Font.MONOSPACED, Font.PLAIN, 11)
+            alignmentX = CENTER_ALIGNMENT
         }
-        val (host, port) = parsed
+        val server = dev.drop.app.transfer.WebDropServer(
+            deviceName = controller.deviceName,
+            receiveDir = controller.receiveDir,
+            onEvent = { msg -> SwingUtilities.invokeLater { logLabel.text = msg; setStatus(msg) } },
+            onFileUploaded = { f -> addSessionLog("↓ WebDrop: ${f.name}") },
+        )
+        server.start()
+        activeWebDrop = server
+        val url = server.buildUrl(host)
+
+        val dialog = javax.swing.JDialog(this, "WebDrop · Share via Browser / iPhone", true).apply {
+            contentPane.background = BG_BLACK
+            size = Dimension(420, 520)
+            setLocationRelativeTo(this@DropDesktopFrame)
+        }
+        val body = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = BG_BLACK
+            border = BorderFactory.createEmptyBorder(18, 20, 18, 20)
+        }
+        val qr = QrSwingPanel().apply {
+            preferredSize = Dimension(230, 230)
+            maximumSize = Dimension(230, 230)
+            alignmentX = CENTER_ALIGNMENT
+            setPayload(url)
+        }
+        val urlLabel = JLabel(url).apply {
+            foreground = FG_WHITE
+            font = Font(Font.MONOSPACED, Font.BOLD, 11)
+            alignmentX = CENTER_ALIGNMENT
+        }
+        val pickBtn = primaryButton("PICK FILES TO SHARE IN BROWSER") {
+            val fd = FileDialog(this, "Select Files for Browser Download", FileDialog.LOAD).apply {
+                isMultipleMode = true
+                isVisible = true
+            }
+            val chosen = fd.files?.toList().orEmpty()
+            if (chosen.isNotEmpty()) {
+                val specs = dev.drop.app.transfer.SafeFileNaming.expandFilesAndFolders(chosen)
+                server.setSharedFiles(specs)
+                logLabel.text = "Sharing ${specs.size} file(s) — refresh browser to download."
+            }
+        }.apply {
+            maximumSize = Dimension(360, 42)
+            alignmentX = CENTER_ALIGNMENT
+        }
+        val stopBtn = outlineButton("STOP WEBDROP") {
+            server.stop()
+            activeWebDrop = null
+            dialog.dispose()
+        }.apply {
+            maximumSize = Dimension(360, 38)
+            alignmentX = CENTER_ALIGNMENT
+        }
+        body.add(JLabel("OFFLINE BROWSER MODE (NO APP NEEDED)").apply {
+            foreground = FG_WHITE
+            font = Font(Font.MONOSPACED, Font.BOLD, 12)
+            alignmentX = CENTER_ALIGNMENT
+        })
+        body.add(Box.createVerticalStrut(12))
+        body.add(qr)
+        body.add(Box.createVerticalStrut(10))
+        body.add(urlLabel)
+        body.add(Box.createVerticalStrut(10))
+        body.add(logLabel)
+        body.add(Box.createVerticalStrut(14))
+        body.add(pickBtn)
+        body.add(Box.createVerticalStrut(8))
+        body.add(stopBtn)
+        dialog.add(body)
+        dialog.addWindowListener(object : java.awt.event.WindowAdapter() {
+            override fun windowClosing(e: java.awt.event.WindowEvent?) {
+                server.stop()
+                activeWebDrop = null
+            }
+        })
+        dialog.isVisible = true
+    }
+
+    private fun promptAndPairAnotherPc() {
+        val discovered = lanRadar.currentPeers()
+        var chosenHost: String? = null
+        var chosenPort: Int = UsbCBridge.USB_PORT
+        var chosenFpPrefix = ""
+
+        if (discovered.isNotEmpty()) {
+            val options = discovered.map { "${it.deviceName} (${it.host}:${it.port})" } + "Enter IP manually…"
+            val picked = JOptionPane.showInputDialog(
+                this,
+                "Nearby DROP PCs detected on your network (select 1-click or enter IP):",
+                "Connect to Another PC (LAN Radar)",
+                JOptionPane.PLAIN_MESSAGE,
+                null,
+                options.toTypedArray(),
+                options.first(),
+            ) as? String ?: return
+            val idx = options.indexOf(picked)
+            if (idx in discovered.indices) {
+                val p = discovered[idx]
+                chosenHost = p.host
+                chosenPort = p.port
+                chosenFpPrefix = p.fingerprintPrefix
+            }
+        }
+
+        if (chosenHost == null) {
+            val raw = JOptionPane.showInputDialog(
+                this,
+                "Enter the other PC's IP address (shown under its QR code)\nExample: 192.168.1.12 or 192.168.1.12:44589",
+                "Connect to Another PC (2-Way)",
+                JOptionPane.PLAIN_MESSAGE,
+            )?.trim() ?: return
+            if (raw.isEmpty()) return
+            val normalized = if (':' in raw || raw.startsWith("drop://", ignoreCase = true)) raw else "$raw:${UsbCBridge.USB_PORT}"
+            val parsed = DesktopTransferController.parseEndpointAllowingLocal(normalized)
+            if (parsed == null) {
+                showActionableError("Invalid PC address: $raw. Enter IP like 192.168.1.12", isUsbC = false)
+                return
+            }
+            chosenHost = parsed.first
+            chosenPort = parsed.second
+        }
+        val host = chosenHost
+        val port = chosenPort
         clearErrorCard()
         setStatus("Pairing with PC $host:$port…")
         Thread(
@@ -441,7 +584,30 @@ private class DropDesktopFrame : JFrame("DROP") {
                         host = host,
                         port = port,
                         localDeviceName = controller.deviceName,
+                        expectedFingerprintPrefix = chosenFpPrefix,
                     )
+                    // Phase 2 Security: Enforce explicit 6-digit SAS confirmation on manual IP pairing
+                    var sasApproved = false
+                    SwingUtilities.invokeAndWait {
+                        val choice = JOptionPane.showConfirmDialog(
+                            this,
+                            "Verify PC-to-PC Connection\n\n" +
+                                "Peer: ${res.remoteDeviceName} ($host:$port)\n" +
+                                "Protocol: ${res.tlsProtocol}\n" +
+                                "SAS Verification Code: ${res.sasNumeric}\n" +
+                                "Words: ${res.sasWords}\n" +
+                                "Fingerprint: ${res.remoteFingerprintHex.take(16)}…\n\n" +
+                                "Trust this PC for this 2-way session?",
+                            "Confirm SAS Pairing",
+                            JOptionPane.YES_NO_OPTION,
+                            JOptionPane.QUESTION_MESSAGE,
+                        )
+                        sasApproved = (choice == JOptionPane.YES_OPTION)
+                    }
+                    if (!sasApproved) {
+                        setStatus("PC-to-PC pairing cancelled (SAS not confirmed)")
+                        return@Thread
+                    }
                     val session = DesktopTransferController.ConnectedPhoneSession(
                         deviceName = res.remoteDeviceName,
                         host = host,
@@ -527,7 +693,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                         @Suppress("UNCHECKED_CAST")
                         val dropped = dtde.transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>
                         if (!dropped.isNullOrEmpty()) {
-                            sendDirectlyToConnectedPhone(dropped.filter { it.isFile })
+                            sendDirectlyToConnectedPhone(dropped.filter { it.isFile || it.isDirectory })
                         }
                     }
                 }
@@ -767,6 +933,9 @@ private class DropDesktopFrame : JFrame("DROP") {
     private fun startReceiverMode() {
         controller.startReceiving(
             onEndpointReady = { ep ->
+                lastEndpointHost = ep.host
+                lastEndpointPort = ep.port
+                lastFingerprintPrefix = ep.fingerprintHex.take(16)
                 SwingUtilities.invokeLater {
                     wifiOfflineGatePanel.isVisible = ep.isOffline
                     qrPanel.isVisible = !ep.isOffline

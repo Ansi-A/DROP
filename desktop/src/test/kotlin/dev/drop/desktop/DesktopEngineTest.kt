@@ -542,4 +542,73 @@ class DesktopEngineTest {
             controller.stopReceiving()
         }
     }
+
+    @Test
+    fun `Phase 3 WebDrop HTTP download-upload, recursive folder tree, and LAN radar beacon`() {
+        val dir = Files.createTempDirectory("drop-phase3").toFile()
+
+        // 1. Recursive folder expansion preserves safe relative subdirectories and blocks traversal
+        val rootFolder = File(dir, "TripPhotos").apply { mkdirs() }
+        File(rootFolder, "day1/beach.jpg").apply { parentFile.mkdirs(); writeText("beach-bytes") }
+        File(rootFolder, "day2/sunset.jpg").apply { parentFile.mkdirs(); writeText("sunset-bytes") }
+        val specs = SafeFileNaming.expandFilesAndFolders(listOf(rootFolder))
+        assertEquals(2, specs.size)
+        val relNames = specs.map { it.displayName }.toSet()
+        assertTrue("TripPhotos/day1/beach.jpg" in relNames)
+        assertTrue("TripPhotos/day2/sunset.jpg" in relNames)
+        assertEquals("safe/file.txt", SafeFileNaming.sanitizeRelativePath("../../safe/file.txt"))
+        val outDir = File(dir, "out").apply { mkdirs() }
+        val resolved = SafeFileNaming.resolveTargetFile(outDir, "TripPhotos/day1/beach.jpg", allowOverwrite = false)
+        assertTrue(resolved.canonicalPath.startsWith(outDir.canonicalPath))
+        assertEquals("beach.jpg", resolved.name)
+
+        // 2. WebDrop zero-install browser server: token guard (403), HTML page (200), download & upload
+        val webRecv = File(dir, "web-recv").apply { mkdirs() }
+        val webServer = dev.drop.app.transfer.WebDropServer(deviceName = "TestHost", receiveDir = webRecv)
+        val srcWeb = File(dir, "shared.txt").apply { writeText("hello-from-webdrop") }
+        webServer.setSharedFiles(listOf(OutgoingFileSpec("shared.txt", srcWeb.length()) { LocalReadableHandle(srcWeb) }))
+        val webPort = webServer.start(0)
+        try {
+            // Wrong token rejected with 403
+            val badConn = java.net.URL("http://127.0.0.1:$webPort/wrongtoken").openConnection() as java.net.HttpURLConnection
+            assertEquals(403, badConn.responseCode)
+            badConn.disconnect()
+
+            // Valid token serves offline HTML UI
+            val htmlConn = java.net.URL(webServer.buildUrl("127.0.0.1")).openConnection() as java.net.HttpURLConnection
+            assertEquals(200, htmlConn.responseCode)
+            val html = htmlConn.inputStream.bufferedReader().readText()
+            assertTrue(html.contains("DROP · WEBDROP"))
+            assertTrue(html.contains("shared.txt"))
+            htmlConn.disconnect()
+
+            // Download file 0
+            val dlConn = java.net.URL("http://127.0.0.1:$webPort/${webServer.sessionToken}/download/0").openConnection() as java.net.HttpURLConnection
+            assertEquals(200, dlConn.responseCode)
+            assertEquals("hello-from-webdrop", dlConn.inputStream.bufferedReader().readText())
+            dlConn.disconnect()
+
+            // Upload file from browser
+            val upConn = java.net.URL("http://127.0.0.1:$webPort/${webServer.sessionToken}/upload?name=iphone_note.txt").openConnection() as java.net.HttpURLConnection
+            upConn.requestMethod = "POST"
+            upConn.doOutput = true
+            val upBytes = "uploaded-from-safari".toByteArray()
+            upConn.setFixedLengthStreamingMode(upBytes.size)
+            upConn.outputStream.use { it.write(upBytes) }
+            assertEquals(200, upConn.responseCode)
+            upConn.disconnect()
+            assertEquals("uploaded-from-safari", File(webRecv, "iphone_note.txt").readText())
+        } finally {
+            webServer.stop()
+        }
+
+        // 3. Desktop LAN Radar beacon encoding & parsing
+        val beacon = DesktopLanRadar.buildBeacon("Linux-Workstation", 44589, "abcdef0123456789")
+        val parsed = DesktopLanRadar.parseBeacon(beacon, "192.168.1.42")
+        assertTrue(parsed != null)
+        assertEquals("Linux-Workstation", parsed!!.deviceName)
+        assertEquals("192.168.1.42", parsed.host)
+        assertEquals(44589, parsed.port)
+        assertEquals("abcdef0123456789", parsed.fingerprintPrefix)
+    }
 }

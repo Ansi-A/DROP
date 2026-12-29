@@ -71,7 +71,78 @@ class SafWritableHandle(
 }
 
 /**
- * Staged Android receiver handle:
+ * Android 10+ (API 29+) direct pending MediaStore.Downloads writable handle.
+ * Writes parallel chunks directly into the final MediaStore entry (`IS_PENDING = 1`) via
+ * `FileChannel` positional I/O — eliminating the 2× disk space copy and post-transfer UI freeze.
+ * On `commitFinal()`, syncs and atomically flips `IS_PENDING = 0` so the file appears in `Downloads/DROP`.
+ */
+class MediaStorePendingWritableHandle(
+    private val context: Context,
+    private val mediaUri: Uri,
+    private val pfd: ParcelFileDescriptor,
+    private val expectedPublicPath: String,
+    private val onFinalizing: (() -> Unit)? = null,
+) : WritableFileHandle {
+    private val fos = FileOutputStream(pfd.fileDescriptor)
+    private val fis = FileInputStream(pfd.fileDescriptor)
+    private val writeChannel = fos.channel
+    private val readChannel = fis.channel
+    override val existingLengthBytes: Long = runCatching { pfd.statSize.coerceAtLeast(0L) }.getOrDefault(0L)
+    private var committed = false
+    private var closed = false
+
+    override fun writeAt(offset: Long, buffer: ByteArray, length: Int) {
+        val bb = ByteBuffer.wrap(buffer, 0, length)
+        var pos = offset
+        while (bb.hasRemaining()) {
+            val written = writeChannel.write(bb, pos)
+            if (written <= 0) throw IllegalStateException("Zero bytes written to MediaStore channel at $pos")
+            pos += written
+        }
+    }
+
+    override fun readBackAt(offset: Long, buffer: ByteArray, length: Int): Int {
+        val bb = ByteBuffer.wrap(buffer, 0, length)
+        var totalRead = 0
+        while (totalRead < length) {
+            val n = readChannel.read(bb, offset + totalRead)
+            if (n <= 0) break
+            totalRead += n
+        }
+        return totalRead
+    }
+
+    override fun sync() {
+        runCatching { writeChannel.force(false) }
+    }
+
+    override fun commitFinal(): String {
+        onFinalizing?.invoke()
+        sync()
+        closeStreamsOnly()
+        val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+        context.contentResolver.update(mediaUri, done, null, null)
+        committed = true
+        val publicFile = File(expectedPublicPath)
+        return if (publicFile.exists()) publicFile.absolutePath else mediaUri.toString()
+    }
+
+    private fun closeStreamsOnly() {
+        if (!closed) {
+            closed = true
+            runCatching { fos.close() }
+            runCatching { fis.close() }
+            runCatching { pfd.close() }
+        }
+    }
+
+    override fun close() {
+        closeStreamsOnly()
+    }
+}
+
+/**
+ * Staged Android receiver handle (Android 8-9 or MediaStore fallback):
  * 1. Writes parallel chunks into an isolated `.drop.part` staging file with full random-access
  *    `readBackAt` support for on-disk SHA-256 resume verification (`AUD-CRIT-01`).
  * 2. On `commitFinal()`, publishes the verified file into public `Downloads/DROP` via
@@ -219,7 +290,15 @@ object SafUriHelper {
         expectedSizeBytes: Long,
         transferIdHex: String = "",
         fileIndex: Int = 0,
+        onFinalizing: (() -> Unit)? = null,
     ): Pair<File, WritableFileHandle> {
+        // Android 10+ (API 29+): Write directly into a pending MediaStore.Downloads entry (IS_PENDING = 1)
+        // to avoid 2x disk space usage and post-transfer copy stalls on multi-GB files.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val direct = tryOpenPendingMediaStoreHandle(context, relativeName, onFinalizing)
+            if (direct != null) return direct
+        }
+
         val stagingDir = File(context.cacheDir, "drop-staging").apply { mkdirs() }
         val partFile = SafeFileNaming.resolvePartFile(stagingDir, transferIdHex, fileIndex, relativeName)
         val handle = AndroidStagedWritableHandle(
@@ -230,6 +309,47 @@ object SafUriHelper {
             expectedSizeBytes = expectedSizeBytes,
         )
         return partFile to handle
+    }
+
+    private fun tryOpenPendingMediaStoreHandle(
+        context: Context,
+        relativeName: String,
+        onFinalizing: (() -> Unit)?,
+    ): Pair<File, WritableFileHandle>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            val safeRel = SafeFileNaming.sanitizeRelativePath(relativeName)
+            val subDir = safeRel.substringBeforeLast('/', "")
+            val leafName = safeRel.substringAfterLast('/')
+            val relPath = if (subDir.isNotBlank()) {
+                "${Environment.DIRECTORY_DOWNLOADS}/DROP/$subDir"
+            } else {
+                "${Environment.DIRECTORY_DOWNLOADS}/DROP"
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, leafName)
+                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            val pfd = resolver.openFileDescriptor(uri, "rw") ?: run {
+                runCatching { resolver.delete(uri, null, null) }
+                return null
+            }
+            @Suppress("DEPRECATION")
+            val expectedFile = File(
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), if (subDir.isNotBlank()) "DROP/$subDir" else "DROP"),
+                leafName,
+            )
+            expectedFile to MediaStorePendingWritableHandle(
+                context = context,
+                mediaUri = uri,
+                pfd = pfd,
+                expectedPublicPath = expectedFile.absolutePath,
+                onFinalizing = onFinalizing,
+            )
+        }.getOrNull()
     }
 
     fun sanitizeRelativeName(raw: String): String = SafeFileNaming.sanitizeFileName(raw)

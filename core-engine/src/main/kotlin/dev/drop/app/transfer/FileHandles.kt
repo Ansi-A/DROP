@@ -166,6 +166,20 @@ object SafeFileNaming {
         return if (baseUpper in WINDOWS_RESERVED) "_$capped" else capped
     }
 
+    /**
+     * Sanitizes a relative folder/file path (e.g. `Photos/2026/img.jpg`) while preserving safe
+     * subdirectories and rejecting traversal (`..`), absolute paths, backslashes, and reserved names.
+     */
+    fun sanitizeRelativePath(raw: String): String {
+        val normalized = raw.replace('\u0000', '_').replace('\\', '/').trim('/')
+        val segments = normalized.split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .map { seg -> sanitizeFileName(seg) }
+            .filter { it.isNotEmpty() }
+        return if (segments.isEmpty()) sanitizeFileName(raw) else segments.joinToString("/")
+    }
+
     /** Caps a filename to [maxBytes] UTF-8 bytes while preserving its extension and full Unicode code points (emojis). */
     private fun capUtf8Bytes(name: String, maxBytes: Int): String {
         if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
@@ -234,20 +248,58 @@ object SafeFileNaming {
      * appends ` (1)`, ` (2)`, ... so existing files in Downloads/DROP are never silently overwritten.
      */
     fun resolveTargetFile(dir: File, rawName: String, allowOverwrite: Boolean): File {
-        val safe = sanitizeFileName(rawName)
-        val initial = File(dir, safe)
+        val safeRel = sanitizeRelativePath(rawName)
+        val subPath = safeRel.substringBeforeLast('/', "")
+        val leaf = safeRel.substringAfterLast('/')
+        val targetDir = if (subPath.isNotBlank()) File(dir, subPath).also { it.mkdirs() } else dir
+        if (targetDir != dir) assertSafeInsideDir(dir, targetDir)
+        val initial = File(targetDir, leaf)
         assertSafeInsideDir(dir, initial)
         if (allowOverwrite || !initial.exists()) return initial
-        val dot = safe.lastIndexOf('.')
-        val stem = if (dot > 0) safe.substring(0, dot) else safe
-        val ext = if (dot > 0) safe.substring(dot) else ""
+        val dot = leaf.lastIndexOf('.')
+        val stem = if (dot > 0) leaf.substring(0, dot) else leaf
+        val ext = if (dot > 0) leaf.substring(dot) else ""
         for (i in 1..9_999) {
-            val candidate = File(dir, "$stem ($i)$ext")
+            val candidate = File(targetDir, "$stem ($i)$ext")
             if (!candidate.exists()) {
                 assertSafeInsideDir(dir, candidate)
                 return candidate
             }
         }
-        return File(dir, "${stem}_${System.currentTimeMillis()}$ext").also { assertSafeInsideDir(dir, it) }
+        return File(targetDir, "${stem}_${System.currentTimeMillis()}$ext").also { assertSafeInsideDir(dir, it) }
+    }
+
+    /**
+     * Recursively expands a list of files and/or directories into [OutgoingFileSpec] entries
+     * with safe relative paths (e.g. `MyFolder/Sub/file.txt`), skipping symbolic links.
+     */
+    fun expandFilesAndFolders(inputs: List<File>): List<OutgoingFileSpec> {
+        val specs = mutableListOf<OutgoingFileSpec>()
+        for (input in inputs) {
+            if (Files.isSymbolicLink(input.toPath())) continue
+            if (input.isFile && input.canRead()) {
+                specs += OutgoingFileSpec(
+                    displayName = sanitizeFileName(input.name),
+                    sizeBytes = input.length(),
+                ) { LocalReadableHandle(input) }
+            } else if (input.isDirectory) {
+                val rootName = sanitizeFileName(input.name)
+                val basePath = input.canonicalFile.toPath()
+                input.walkTopDown()
+                    .onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }
+                    .filter { f -> f.isFile && f.canRead() && !Files.isSymbolicLink(f.toPath()) }
+                    .forEach { file ->
+                        val rel = basePath.relativize(file.canonicalFile.toPath())
+                            .toString()
+                            .replace('\\', '/')
+                        val safeRel = sanitizeRelativePath("$rootName/$rel")
+                        specs += OutgoingFileSpec(
+                            displayName = safeRel,
+                            sizeBytes = file.length(),
+                        ) { LocalReadableHandle(file) }
+                    }
+            }
+        }
+        return specs
     }
 }

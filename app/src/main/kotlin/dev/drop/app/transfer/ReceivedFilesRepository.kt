@@ -50,7 +50,7 @@ class ReceivedFilesRepository(private val context: Context) {
                 // AUD-LOW-01: Allow legitimate 0-byte completed files; exclude incomplete .drop.part / .tmp files
                 if (file.isFile && !isIncomplete) {
                     val ext = file.extension.lowercase(Locale.US)
-                    val isApk = ext == "apk"
+                    val isApk = ext == "apk" || ext == "apks"
                     val mime = if (isApk) {
                         "application/vnd.android.package-archive"
                     } else {
@@ -83,7 +83,16 @@ class ReceivedFilesRepository(private val context: Context) {
      */
     fun openOrInstall(file: File): String? {
         if (!file.exists()) return "File no longer exists."
-        val isApk = file.extension.equals("apk", ignoreCase = true)
+        val isApk = file.extension.equals("apk", ignoreCase = true) ||
+            file.extension.equals("apks", ignoreCase = true)
+
+        if (isApk && !dev.drop.app.BuildConfig.ALLOW_IN_APP_APK_INSTALL) {
+            val downloadsIntent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(downloadsIntent) }
+            return "Tap the file in your system Files app to install."
+        }
 
         if (isApk && !context.packageManager.canRequestPackageInstalls()) {
             val permIntent = Intent(
@@ -94,6 +103,10 @@ class ReceivedFilesRepository(private val context: Context) {
             }
             runCatching { context.startActivity(permIntent) }
             return "Enable \"Allow from this source\" for DROP, then tap Install again."
+        }
+
+        if (file.extension.equals("apks", ignoreCase = true)) {
+            return installSplitApksBundle(file)
         }
 
         val uri = runCatching {
@@ -118,6 +131,57 @@ class ReceivedFilesRepository(private val context: Context) {
             null
         } catch (_: Throwable) {
             "No app found on device to open ${file.name}"
+        }
+    }
+
+    /**
+     * Installs a received `.apks` split-APK bundle atomically via Android's `PackageInstaller.Session`
+     * (only invoked on the `direct` flavor where `ALLOW_IN_APP_APK_INSTALL == true`).
+     */
+    private fun installSplitApksBundle(bundleFile: File): String? {
+        return try {
+            val installer = context.packageManager.packageInstaller
+            val params = android.content.pm.PackageInstaller.SessionParams(
+                android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL,
+            )
+            val sessionId = installer.createSession(params)
+            installer.openSession(sessionId).use { session ->
+                val buf = ByteArray(128 * 1024)
+                var apkCount = 0
+                java.util.zip.ZipInputStream(java.io.BufferedInputStream(java.io.FileInputStream(bundleFile), 128 * 1024)).use { zis ->
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
+                            val safeEntry = SafeFileNaming.sanitizeFileName(entry.name)
+                            session.openWrite(safeEntry, 0, -1).use { out ->
+                                while (true) {
+                                    val n = zis.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                }
+                                session.fsync(out)
+                            }
+                            apkCount++
+                        }
+                        zis.closeEntry()
+                    }
+                }
+                if (apkCount == 0) {
+                    session.abandon()
+                    return "No APK entries found inside ${bundleFile.name}"
+                }
+                val callbackIntent = Intent(context.packageName + ".INSTALL_COMPLETE")
+                val pending = android.app.PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    callbackIntent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE,
+                )
+                session.commit(pending.intentSender)
+            }
+            "Installing split app bundle (${bundleFile.name}) — follow the system prompt."
+        } catch (t: Throwable) {
+            "Split APK install failed: ${t.message}"
         }
     }
 

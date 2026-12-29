@@ -207,6 +207,8 @@ class MainActivity : ComponentActivity() {
                     },
                     onSendMore = viewModel::sendMoreOnActiveConnection,
                     onStayReadyReceive = viewModel::readyForNextReceive,
+                    onStartWebDrop = viewModel::startWebDropSession,
+                    onStopWebDrop = viewModel::stopWebDropSession,
                     onReturnHome = viewModel::returnHome,
                     onDismissError = viewModel::clearError,
                     benchmarkSlot = if (BuildConfig.BENCHMARK_ENABLED) {

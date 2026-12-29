@@ -11,14 +11,11 @@
         android:name="android.hardware.camera"
         android:required="false" />
 
-    <!-- Installed APK sharing (Apps tab) + One-Click APK install for received apps -->
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-
-    <!-- Android 13+ (API 33+): Granular media library access for Photos / Videos / Audio tabs -->
+    <!-- Android 13+ (API 33+): Granular media library access + Android 14+ partial selection -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
     <!-- Android 8.0–12L (API 26–32): Media library access -->
     <uses-permission

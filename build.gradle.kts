@@ -91,6 +91,10 @@ subprojects {
                 val isMainClasspath = config.isCanBeResolved && (
                     config.name == "compileClasspath" ||
                         config.name == "runtimeClasspath" ||
+                        config.name.endsWith("DebugCompileClasspath") ||
+                        config.name.endsWith("DebugRuntimeClasspath") ||
+                        config.name.endsWith("ReleaseCompileClasspath") ||
+                        config.name.endsWith("ReleaseRuntimeClasspath") ||
                         config.name == "debugCompileClasspath" ||
                         config.name == "debugRuntimeClasspath" ||
                         config.name == "releaseCompileClasspath" ||

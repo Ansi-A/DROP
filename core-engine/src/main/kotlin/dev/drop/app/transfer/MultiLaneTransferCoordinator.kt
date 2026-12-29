@@ -977,6 +977,8 @@ class MultiLaneTransferCoordinator(
             val remoteDeviceName: String,
             val remoteFingerprintHex: String,
             val tlsProtocol: String,
+            val sasNumeric: String = "",
+            val sasWords: String = "",
         )
 
         fun isHeartbeat(result: TransferResult): Boolean =
@@ -1025,6 +1027,8 @@ class MultiLaneTransferCoordinator(
                     remoteDeviceName = reply.deviceName.removePrefix(PAIR_ACK_PREFIX).ifBlank { "DROP Desktop" },
                     remoteFingerprintHex = ChunkHasher.toHex(conn.peerFingerprintSha256),
                     tlsProtocol = conn.tlsProtocol,
+                    sasNumeric = conn.sasCode.numeric,
+                    sasWords = conn.sasCode.formattedWords,
                 )
             }
         }

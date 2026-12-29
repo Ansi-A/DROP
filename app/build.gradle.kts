@@ -14,8 +14,20 @@ android {
         applicationId = "dev.drop.app"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "2.0.1"
+        versionCode = 3
+        versionName = "2.1.0"
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ALLOW_IN_APP_APK_INSTALL", "false")
+        }
+        create("direct") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ALLOW_IN_APP_APK_INSTALL", "true")
+        }
     }
 
     signingConfigs {

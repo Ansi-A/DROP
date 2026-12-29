@@ -110,6 +110,7 @@ data class DropUiState(
     val catalogByCategory: Map<ShareCategory, List<ShareableItem>> = emptyMap(),
     val loadingCategory: ShareCategory? = null,
     val hasMediaPermission: Boolean = false,
+    val hasPartialMediaAccess: Boolean = false,
     val permissions: PermissionIndicators = PermissionIndicators(),
     val isSessionConnected: Boolean = false,
     val connectedPeerName: String? = null,
@@ -118,6 +119,7 @@ data class DropUiState(
     val receivedFiles: List<ReceivedFileItem> = emptyList(),
     val autoAcceptIncoming: Boolean = false,
     val isQrScannerOpen: Boolean = false,
+    val webDropUrl: String? = null,
     val discovery: DiscoveryState = DiscoveryState(),
     val pendingConnection: PendingConnectionInfo? = null,
     val progress: TransferProgress? = null,
@@ -159,6 +161,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     private var pcBackchannelJob: Job? = null
     private var sessionMonitorJob: Job? = null
     private var activeServer: TransportServer? = null
+    private var activeWebDrop: dev.drop.app.transfer.WebDropServer? = null
     private var cancelFlag = AtomicBoolean(false)
     private val isTransferring = AtomicBoolean(false)
     private val isConnecting = AtomicBoolean(false)
@@ -175,8 +178,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         refreshReceivedFiles()
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                dev.drop.app.transfer.SafeFileNaming.cleanupStalePartials(File(appContext.filesDir, "drop-resume"))
-                dev.drop.app.transfer.SafeFileNaming.cleanupStalePartials(File(appContext.filesDir, "DROP"))
+                dev.drop.app.transfer.SafeFileNaming.cleanupStalePartials(File(appContext.cacheDir, "drop-staging"))
+                dev.drop.app.transfer.SafeFileNaming.cleanupStalePartials(File(appContext.cacheDir, "drop-resume"))
             }
         }
     }
@@ -186,12 +189,14 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         val btOk = DropPermissions.hasBlePermissions(appContext)
         val camOk = ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val mediaOk = DropPermissions.hasMediaPermissions(appContext)
+        val partialMedia = DropPermissions.hasPartialMediaAccess(appContext)
         val notifOk = DropPermissions.requiredNotificationPermissions().all { perm ->
             ContextCompat.checkSelfPermission(appContext, perm) == PackageManager.PERMISSION_GRANTED
         }
         _uiState.update {
             it.copy(
                 hasMediaPermission = mediaOk,
+                hasPartialMediaAccess = partialMedia,
                 permissions = PermissionIndicators(
                     wifi = wifiOk,
                     bluetooth = btOk,
@@ -236,6 +241,40 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshActiveCategory() {
         loadCategory(_uiState.value.activeCategory, forceRefresh = true)
+    }
+
+    fun startWebDropSession() {
+        stopWebDropSession()
+        val host = LocalNetworkUtil.findHotspotIpv4Address() ?: LocalNetworkUtil.findLocalIpv4Address()
+        if (host.isNullOrBlank()) {
+            val msg = "Turn on Mobile Hotspot or Wi-Fi first to start Browser / iPhone WebDrop."
+            _uiState.update { it.copy(errorBanner = msg) }
+            setStatus(msg, StatusAction("Open Hotspot", SystemActionKind.OPEN_HOTSPOT_SETTINGS))
+            return
+        }
+        val recvDir = receivedRepository.receiveDirectories().firstOrNull()
+            ?: File(appContext.filesDir, "received")
+        val server = dev.drop.app.transfer.WebDropServer(
+            deviceName = _uiState.value.deviceName,
+            receiveDir = recvDir,
+            onEvent = { msg -> setStatus(msg) },
+            onFileUploaded = { f ->
+                receivedRepository.scanReceivedPaths(listOf(f.absolutePath))
+                refreshReceivedFiles()
+            },
+        )
+        server.setSharedFiles(_uiState.value.selectedFiles)
+        server.start()
+        activeWebDrop = server
+        val url = server.buildUrl(host)
+        _uiState.update { it.copy(webDropUrl = url, errorBanner = null) }
+        setStatus("WebDrop ready · Open $url on iPhone/iPad or any browser")
+    }
+
+    fun stopWebDropSession() {
+        runCatching { activeWebDrop?.stop() }
+        activeWebDrop = null
+        _uiState.update { it.copy(webDropUrl = null) }
     }
 
     fun toggleAutoAccept() {
@@ -489,9 +528,10 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                 file.absolutePath to handle
                             },
                             onApprovalRequired = { peerName, sasCode, manifest ->
-                                val freeBytes = appContext.filesDir.usableSpace
-                                if (freeBytes > 0L && manifest.totalBytes > freeBytes) {
-                                    setStatus("Storage is full — free up space and retry")
+                                val freeBytes = appContext.cacheDir.usableSpace
+                                val requiredBytes = manifest.totalBytes + 100L * 1024L * 1024L
+                                if (freeBytes > 0L && requiredBytes > freeBytes) {
+                                    setStatus("Storage is low — need ${dev.drop.app.ui.Formatters.formatBytes(requiredBytes)} free (includes 100 MB buffer)")
                                     return@receiveFiles false
                                 }
                                 val peerFpHex = dev.drop.protocol.ChunkHasher.toHex(activeConn.peerFingerprintSha256)
@@ -615,7 +655,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshMediaAfterPermissionGrant() {
         val hasMedia = DropPermissions.hasMediaPermissions(appContext)
-        _uiState.update { it.copy(hasMediaPermission = hasMedia) }
+        val partialMedia = DropPermissions.hasPartialMediaAccess(appContext)
+        _uiState.update { it.copy(hasMediaPermission = hasMedia, hasPartialMediaAccess = partialMedia) }
         loadCategory(_uiState.value.activeCategory, forceRefresh = true)
     }
 
@@ -1233,9 +1274,10 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             onApprovalRequired = { peerName, sasCode, manifest ->
                                 // Stop BLE GATT advertising once a peer connects to minimize credential exposure
                                 bleDiscovery.stopAdvertising()
-                                val freeBytes = appContext.filesDir.usableSpace
-                                if (freeBytes > 0L && manifest.totalBytes > freeBytes) {
-                                    setStatus("Storage is full — free up space and retry")
+                                val freeBytes = appContext.cacheDir.usableSpace
+                                val requiredBytes = manifest.totalBytes + 100L * 1024L * 1024L
+                                if (freeBytes > 0L && requiredBytes > freeBytes) {
+                                    setStatus("Storage is low — need ${dev.drop.app.ui.Formatters.formatBytes(requiredBytes)} free (includes 100 MB buffer)")
                                     return@receiveFiles false
                                 }
                                 val peerFpHex = dev.drop.protocol.ChunkHasher.toHex(activeConn.peerFingerprintSha256)

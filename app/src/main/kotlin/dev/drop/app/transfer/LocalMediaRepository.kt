@@ -101,16 +101,26 @@ class LocalMediaRepository(private val context: Context) {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(appInfo.packageName, 0).versionName.orEmpty()
             }.getOrDefault("")
-            val hasSplits = !appInfo.splitSourceDirs.isNullOrEmpty()
+            val splitPaths = (appInfo.splitPublicSourceDirs ?: appInfo.splitSourceDirs)
+                ?.map { File(it) }
+                ?.filter { it.exists() && it.canRead() }
+                .orEmpty()
+            val hasSplits = splitPaths.isNotEmpty()
+            val totalApkSize = apkSize + splitPaths.sumOf { it.length() }
 
             val safeFileName = SafUriHelper.sanitizeRelativeName(
-                if (version.isNotBlank()) "${label}_v$version.apk" else "$label.apk",
+                when {
+                    hasSplits && version.isNotBlank() -> "${label}_v$version.apks"
+                    hasSplits -> "$label.apks"
+                    version.isNotBlank() -> "${label}_v$version.apk"
+                    else -> "$label.apk"
+                },
             ).replace(' ', '_')
 
             val sub = buildString {
                 if (version.isNotBlank()) append("v").append(version).append(" · ")
                 append(appInfo.packageName)
-                if (hasSplits) append(" · base APK")
+                if (hasSplits) append(" · split bundle (${splitPaths.size + 1} APKs)")
             }
 
             result += ShareableItem(
@@ -118,14 +128,20 @@ class LocalMediaRepository(private val context: Context) {
                 category = ShareCategory.APPS,
                 title = label,
                 subtitle = sub,
-                sizeBytes = apkSize,
-                mimeType = "application/vnd.android.package-archive",
+                sizeBytes = totalApkSize,
+                mimeType = if (hasSplits) "application/zip" else "application/vnd.android.package-archive",
                 packageName = appInfo.packageName,
                 outgoingSpec = OutgoingFileSpec(
                     displayName = safeFileName,
-                    sizeBytes = apkSize,
-                    mimeType = "application/vnd.android.package-archive",
-                    openHandle = { LocalReadableHandle(apkFile) },
+                    sizeBytes = if (hasSplits) estimateApksBundleSize(apkFile, splitPaths) else apkSize,
+                    mimeType = if (hasSplits) "application/zip" else "application/vnd.android.package-archive",
+                    openHandle = {
+                        if (hasSplits) {
+                            LocalReadableHandle(buildSplitApksBundle(appInfo.packageName, apkFile, splitPaths))
+                        } else {
+                            LocalReadableHandle(apkFile)
+                        }
+                    },
                 ),
             )
         }
@@ -374,6 +390,50 @@ class LocalMediaRepository(private val context: Context) {
                 SafReadableHandle(pfd, size)
             },
         )
+
+    private fun estimateApksBundleSize(baseApk: File, splits: List<File>): Long {
+        val cached = buildSplitApksBundle(baseApk.parentFile?.name ?: baseApk.name, baseApk, splits)
+        return cached.length()
+    }
+
+    /**
+     * Packages `base.apk` + all split APKs into a standard ZIP-stored `.apks` bundle in `cacheDir/drop-apks`
+     * so modern App Bundle apps install cleanly on the receiving device.
+     */
+    private fun buildSplitApksBundle(packageKey: String, baseApk: File, splits: List<File>): File {
+        val bundleDir = File(context.cacheDir, "drop-apks").apply { mkdirs() }
+        val safeKey = SafeFileNaming.sanitizeFileName(packageKey)
+        val outFile = File(bundleDir, "$safeKey.apks")
+        val latestMod = maxOf(baseApk.lastModified(), splits.maxOfOrNull { it.lastModified() } ?: 0L)
+        if (outFile.isFile && outFile.length() > 0L && outFile.lastModified() >= latestMod) {
+            return outFile
+        }
+        val tmp = File(bundleDir, "$safeKey.apks.tmp")
+        java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(java.io.FileOutputStream(tmp), 128 * 1024)).use { zos ->
+            zos.setLevel(java.util.zip.Deflater.NO_COMPRESSION)
+            val allApks = listOf("base.apk" to baseApk) + splits.mapIndexed { i, f ->
+                val name = f.name.takeIf { it.endsWith(".apk", ignoreCase = true) } ?: "split_$i.apk"
+                name to f
+            }
+            val buf = ByteArray(128 * 1024)
+            for ((entryName, apk) in allApks) {
+                zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                java.io.FileInputStream(apk).use { fis ->
+                    while (true) {
+                        val n = fis.read(buf)
+                        if (n <= 0) break
+                        zos.write(buf, 0, n)
+                    }
+                }
+                zos.closeEntry()
+            }
+        }
+        if (!tmp.renameTo(outFile)) {
+            tmp.copyTo(outFile, overwrite = true)
+            tmp.delete()
+        }
+        return outFile
+    }
 
     private fun formatMediaDuration(durationMs: Long): String {
         val totalSec = (durationMs / 1000L).coerceAtLeast(0L)

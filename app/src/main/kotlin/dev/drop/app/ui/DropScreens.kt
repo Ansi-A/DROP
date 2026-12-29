@@ -126,6 +126,8 @@ fun DropAppRoot(
     onRequestAllPermissions: () -> Unit,
     onSendMore: () -> Unit,
     onStayReadyReceive: () -> Unit,
+    onStartWebDrop: () -> Unit = {},
+    onStopWebDrop: () -> Unit = {},
     onReturnHome: () -> Unit,
     onDismissError: () -> Unit,
     benchmarkSlot: (@Composable () -> Unit)? = null,
@@ -309,9 +311,46 @@ fun DropAppRoot(
                 },
                 onReceiveFromPc = {
                     showPcSheet = false
-                    onStartReceiveFromPc()
+                    onStartWebDrop()
                 },
                 onDismiss = { showPcSheet = false },
+            )
+        }
+
+        state.webDropUrl?.let { webUrl ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = onStopWebDrop,
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = {
+                    Text(
+                        "WEBDROP · BROWSER / IPHONE",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 15.sp,
+                    )
+                },
+                text = {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        QrCodeCanvas(payload = webUrl, modifier = Modifier.size(210.dp))
+                        Text(
+                            text = webUrl,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text(
+                            text = "Scan on any iPhone, iPad, or laptop browser — zero app install needed. Supports both downloads & uploads offline.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = onStopWebDrop) { Text("STOP WEBDROP") }
+                },
             )
         }
     }
@@ -538,7 +577,7 @@ private fun PcTransferDialog(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "Just wait to receive from PC (show IP & QR)",
+                        text = "Share via Browser / iPhone (WebDrop · No App Needed)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -964,6 +1003,31 @@ private fun FileSelectionScreen(
                     Spacer(Modifier.width(8.dp))
                     Button(onClick = onRequestMediaPermission) {
                         Text("Allow")
+                    }
+                }
+            }
+        } else if (state.hasPartialMediaAccess && (activeCategory == ShareCategory.PHOTOS || activeCategory == ShareCategory.VIDEOS)) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Selected ${activeCategory.label.lowercase()} only — add more anytime.",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = onRequestMediaPermission) {
+                        Text("Manage")
                     }
                 }
             }
