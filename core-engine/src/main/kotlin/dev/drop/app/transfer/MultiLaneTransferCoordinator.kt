@@ -463,7 +463,13 @@ class MultiLaneTransferCoordinator(
                 }
 
                 val entry = fileEntriesByIndex[task.fileIndex]!!
-                val handle = openHandles.getOrPut(task.fileIndex) { files[task.fileIndex].openHandle() }
+                val handle = openHandles.getOrPut(task.fileIndex) {
+                    if (openHandles.size >= 16) {
+                        val evictKey = openHandles.keys.first()
+                        runCatching { openHandles.remove(evictKey)?.close() }
+                    }
+                    files[task.fileIndex].openHandle()
+                }
                 val offset = entry.chunkOffset(task.chunkIndex, manifest.chunkSizeBytes)
                 val expectedLen = entry.chunkLength(task.chunkIndex, manifest.chunkSizeBytes)
                 val readLen = handle.readAt(offset, chunkBuf, expectedLen)
@@ -644,38 +650,52 @@ class MultiLaneTransferCoordinator(
             currentResume = resumeState
             var currentDigests: Map<Long, ByteArray> = chunkDigests
 
+            val lazyHandles = manifest.files.size > 32
+            val publishedByIndex = ConcurrentHashMap<Int, String>()
+            val handleOpenLock = Any()
+
             var resumedBytes = 0L
             for (entry in manifest.files) {
-                val (path, handle) = openTarget(entry)
-                openHandles[entry.fileIndex] = handle
-                savedPaths += path
-
-                // AUD-CRIT-01: Never blindly trust on-disk .resume bitmaps!
-                // Re-verify every claimed chunk against the actual partial file on disk + stored SHA-256 digest.
                 val bmp = resumeState.fileBitmaps[entry.fileIndex]
-                if (bmp != null && bmp.verifiedCount() > 0) {
-                    val onDiskSize = handle.existingLengthBytes
-                    if (onDiskSize in 0L until entry.sizeBytes) {
-                        // Partial file was deleted or truncated -> invalidate all claimed chunks
-                        for (c in 0 until entry.chunkCount) bmp.clearVerified(c)
-                    } else if (onDiskSize >= entry.sizeBytes) {
-                        val verifyBuf = ByteArray(manifest.chunkSizeBytes)
-                        for (c in 0 until entry.chunkCount) {
-                            if (!bmp.isChunkVerified(c)) continue
-                            val expectedHash = chunkDigests[chunkKey(entry.fileIndex, c)]
-                            if (expectedHash == null) {
-                                // No stored digest -> cannot prove on-disk bytes match; re-request chunk
-                                bmp.clearVerified(c)
-                                continue
-                            }
-                            val offset = entry.chunkOffset(c, manifest.chunkSizeBytes)
-                            val len = entry.chunkLength(c, manifest.chunkSizeBytes)
-                            val read = handle.readBackAt(offset, verifyBuf, len)
-                            if (read != len || !ChunkHasher.verifySha256(verifyBuf, 0, len, expectedHash)) {
-                                bmp.clearVerified(c)
+                val needsVerify = bmp != null && bmp.verifiedCount() > 0
+                if (!lazyHandles || needsVerify) {
+                    val (path, handle) = openTarget(entry)
+                    if (!lazyHandles) {
+                        openHandles[entry.fileIndex] = handle
+                    }
+                    savedPaths += path
+
+                    // AUD-CRIT-01: Never blindly trust on-disk .resume bitmaps!
+                    // Re-verify every claimed chunk against the actual partial file on disk + stored SHA-256 digest.
+                    if (needsVerify && bmp != null) {
+                        val onDiskSize = handle.existingLengthBytes
+                        if (onDiskSize in 0L until entry.sizeBytes) {
+                            // Partial file was deleted or truncated -> invalidate all claimed chunks
+                            for (c in 0 until entry.chunkCount) bmp.clearVerified(c)
+                        } else if (onDiskSize >= entry.sizeBytes) {
+                            val verifyBuf = ByteArray(manifest.chunkSizeBytes)
+                            for (c in 0 until entry.chunkCount) {
+                                if (!bmp.isChunkVerified(c)) continue
+                                val expectedHash = chunkDigests[chunkKey(entry.fileIndex, c)]
+                                if (expectedHash == null) {
+                                    // No stored digest -> cannot prove on-disk bytes match; re-request chunk
+                                    bmp.clearVerified(c)
+                                    continue
+                                }
+                                val offset = entry.chunkOffset(c, manifest.chunkSizeBytes)
+                                val len = entry.chunkLength(c, manifest.chunkSizeBytes)
+                                val read = handle.readBackAt(offset, verifyBuf, len)
+                                if (read != len || !ChunkHasher.verifySha256(verifyBuf, 0, len, expectedHash)) {
+                                    bmp.clearVerified(c)
+                                }
                             }
                         }
                     }
+                    if (lazyHandles) {
+                        runCatching { handle.close() }
+                    }
+                } else {
+                    savedPaths += entry.relativePath
                 }
                 resumedBytes += bmp?.verifiedByteCount(entry.sizeBytes, manifest.chunkSizeBytes) ?: 0L
             }
@@ -718,9 +738,26 @@ class MultiLaneTransferCoordinator(
                     return false
                 }
 
-                val handle = openHandles[h.fileIndex] ?: return false
+                val handle = if (!lazyHandles) {
+                    openHandles[h.fileIndex] ?: return false
+                } else if (entry.chunkCount <= 1) {
+                    val (path, tmpHandle) = openTarget(entry)
+                    try {
+                        tmpHandle.writeAt(h.offset, frame.buffer, h.dataLength)
+                        tmpHandle.sync()
+                        val committed = tmpHandle.commitFinal()
+                        publishedByIndex[h.fileIndex] = committed ?: path
+                    } finally {
+                        runCatching { tmpHandle.close() }
+                    }
+                    null
+                } else {
+                    synchronized(handleOpenLock) {
+                        openHandles.getOrPut(h.fileIndex) { openTarget(entry).second }
+                    }
+                }
                 // Lock-free positional write: FileChannel.write(ByteBuffer, offset) uses thread-safe pwrite()
-                handle.writeAt(h.offset, frame.buffer, h.dataLength)
+                handle?.writeAt(h.offset, frame.buffer, h.dataLength)
 
                 val nowVerified: Int
                 val nowBytes: Long
@@ -741,6 +778,16 @@ class MultiLaneTransferCoordinator(
                     if (sessionChunks % config.checkpointIntervalChunks == 0) {
                         resumeStore?.save(resumeState)
                         resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
+                    }
+                }
+                if (fileComplete && lazyHandles && handle != null) {
+                    synchronized(handleOpenLock) {
+                        openHandles.remove(h.fileIndex)?.let { doneHandle ->
+                            doneHandle.sync()
+                            val committed = doneHandle.commitFinal()
+                            publishedByIndex[h.fileIndex] = committed ?: entry.relativePath
+                            runCatching { doneHandle.close() }
+                        }
                     }
                 }
 
@@ -881,11 +928,29 @@ class MultiLaneTransferCoordinator(
                         val publishedPaths = ArrayList<String>(manifest.files.size)
                         for (idx in manifest.files.indices) {
                             val entry = manifest.files[idx]
-                            val handle = openHandles[entry.fileIndex]
-                                ?: return TransferResult.Failed("Missing file handle for ${entry.relativePath}")
-                            handle.sync()
-                            val committed = handle.commitFinal()
-                            publishedPaths += committed ?: savedPaths[idx]
+                            val already = publishedByIndex[entry.fileIndex]
+                            if (already != null) {
+                                publishedPaths += already
+                                continue
+                            }
+                            val existingHandle = openHandles.remove(entry.fileIndex)
+                            if (existingHandle != null) {
+                                existingHandle.sync()
+                                val committed = existingHandle.commitFinal()
+                                runCatching { existingHandle.close() }
+                                publishedPaths += committed ?: savedPaths[idx]
+                            } else if (lazyHandles) {
+                                val (path, tmpHandle) = openTarget(entry)
+                                try {
+                                    tmpHandle.sync()
+                                    val committed = tmpHandle.commitFinal()
+                                    publishedPaths += committed ?: path
+                                } finally {
+                                    runCatching { tmpHandle.close() }
+                                }
+                            } else {
+                                return TransferResult.Failed("Missing file handle for ${entry.relativePath}")
+                            }
                         }
                         resumeStore?.delete(manifest.transferId)
                         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)

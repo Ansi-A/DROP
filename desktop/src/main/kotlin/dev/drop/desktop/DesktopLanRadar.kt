@@ -59,8 +59,10 @@ class DesktopLanRadar(
                             val parsed = parseBeacon(msg, pkt.address.hostAddress ?: "")
                             if (parsed != null && parsed.fingerprintPrefix != localFingerprintPrefixProvider()) {
                                 val key = "${parsed.host}:${parsed.port}"
-                                peers[key] = parsed
-                                onPeersChanged(currentPeers())
+                                if (peers.containsKey(key) || peers.size < MAX_TRACKED_PEERS) {
+                                    peers[key] = parsed
+                                    onPeersChanged(currentPeers())
+                                }
                             }
                         } catch (_: java.net.SocketTimeoutException) {
                             pruneStale()
@@ -149,6 +151,7 @@ class DesktopLanRadar(
 
     companion object {
         const val DEFAULT_RADAR_PORT = 44592
+        private const val MAX_TRACKED_PEERS = 64
         private const val BEACON_HEADER = "DROP-PC-V1"
 
         fun buildBeacon(deviceName: String, tcpPort: Int, fingerprintPrefix: String): String {

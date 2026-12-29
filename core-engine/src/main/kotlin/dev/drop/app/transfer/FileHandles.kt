@@ -152,7 +152,14 @@ object SafeFileNaming {
             .replace('\u0000', '_')
             .replace('\\', '/')
             .substringAfterLast('/')
-            .filter { it >= ' ' && it != '\u007F' }
+            .filter { ch ->
+                ch >= ' ' &&
+                    ch != '\u007F' &&
+                    ch !in '\u202A'..'\u202E' &&
+                    ch !in '\u2066'..'\u2069' &&
+                    ch != '\u200E' &&
+                    ch != '\u200F'
+            }
             .replace("..", "_")
             .replace(Regex("""[<>:"|?*]"""), "_")
             .trim()

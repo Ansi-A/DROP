@@ -36,7 +36,9 @@ class WebDropServer(
     private val sharedFiles = CopyOnWriteArrayList<OutgoingFileSpec>()
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
-    private val workerPool = Executors.newCachedThreadPool { r ->
+    private val uploadSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private val publishLock = Any()
+    private val workerPool = Executors.newFixedThreadPool(16) { r ->
         Thread(r, "drop-webdrop-worker").apply { isDaemon = true }
     }
 
@@ -176,6 +178,12 @@ class WebDropServer(
             writeSimpleResponse(out, 411, "Length Required", "text/plain", "Missing Content-Length")
             return
         }
+        receiveDir.mkdirs()
+        val usable = receiveDir.usableSpace
+        if (usable > 0L && contentLength > usable - 32L * 1024L * 1024L) {
+            writeSimpleResponse(out, 413, "Payload Too Large", "text/plain", "File exceeds available storage")
+            return
+        }
         val rawName = query.split('&')
             .firstOrNull { it.startsWith("name=") }
             ?.removePrefix("name=")
@@ -183,8 +191,8 @@ class WebDropServer(
             ?.ifBlank { "browser_upload_${System.currentTimeMillis()}" }
             ?: "browser_upload_${System.currentTimeMillis()}"
 
-        receiveDir.mkdirs()
-        val partFile = SafeFileNaming.resolvePartFile(receiveDir, sessionToken, 0, rawName)
+        val uploadId = uploadSeq.incrementAndGet()
+        val partFile = SafeFileNaming.resolvePartFile(receiveDir, sessionToken, uploadId, rawName)
         var remaining = contentLength
         val buf = ByteArray(64 * 1024)
         try {
@@ -198,10 +206,13 @@ class WebDropServer(
                 }
                 fos.fd.sync()
             }
-            val finalTarget = SafeFileNaming.resolveTargetFile(receiveDir, rawName, allowOverwrite = false)
-            if (!partFile.renameTo(finalTarget)) {
-                partFile.copyTo(finalTarget, overwrite = false)
-                partFile.delete()
+            val finalTarget = synchronized(publishLock) {
+                val target = SafeFileNaming.resolveTargetFile(receiveDir, rawName, allowOverwrite = false)
+                if (!partFile.renameTo(target)) {
+                    partFile.copyTo(target, overwrite = false)
+                    partFile.delete()
+                }
+                target
             }
             onEvent("Browser uploaded ${finalTarget.name}")
             onFileUploaded(finalTarget)
