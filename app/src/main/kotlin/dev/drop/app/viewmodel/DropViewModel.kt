@@ -163,6 +163,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     private var sessionMonitorJob: Job? = null
     private var activeServer: TransportServer? = null
     private var activeWebDrop: dev.drop.app.transfer.WebDropServer? = null
+    private var webDropNetworkMonitorJob: Job? = null
     private var cancelFlag = AtomicBoolean(false)
     private val isTransferring = AtomicBoolean(false)
     private val isConnecting = AtomicBoolean(false)
@@ -285,9 +286,36 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         val url = server.buildUrl(host)
         _uiState.update { it.copy(screen = DropScreen.WEBDROP, webDropUrl = url, errorBanner = null) }
         setStatus("WebDrop active · Scan QR or open $url in any browser")
+
+        // FOR-08: Monitor Wi-Fi / Hotspot network changes and live-update the WebDrop URL & QR.
+        var lastHost = host
+        webDropNetworkMonitorJob?.cancel()
+        webDropNetworkMonitorJob = viewModelScope.launch(Dispatchers.IO) {
+            while (activeWebDrop === server) {
+                kotlinx.coroutines.delay(2_000L)
+                if (activeWebDrop !== server) break
+                val currentHost = LocalNetworkUtil.findHotspotIpv4Address() ?: LocalNetworkUtil.findLocalIpv4Address()
+                if (currentHost.isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(errorBanner = "Network offline — reconnect Wi-Fi or Mobile Hotspot so browsers can reach WebDrop.")
+                    }
+                } else if (currentHost != lastHost) {
+                    lastHost = currentHost
+                    val updatedUrl = server.buildUrl(currentHost)
+                    _uiState.update {
+                        it.copy(webDropUrl = updatedUrl, errorBanner = null)
+                    }
+                    setStatus("Network changed · WebDrop QR & link updated to $updatedUrl")
+                } else if (_uiState.value.errorBanner?.startsWith("Network offline") == true) {
+                    _uiState.update { it.copy(errorBanner = null) }
+                }
+            }
+        }
     }
 
     fun stopWebDropSession() {
+        webDropNetworkMonitorJob?.cancel()
+        webDropNetworkMonitorJob = null
         runCatching { activeWebDrop?.stop() }
         activeWebDrop = null
         _uiState.update {

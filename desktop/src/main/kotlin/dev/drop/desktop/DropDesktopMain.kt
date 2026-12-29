@@ -107,6 +107,7 @@ private class DropDesktopFrame : JFrame("DROP") {
     )
     private lateinit var connectPcBtn: JButton
     private var activeWebDrop: dev.drop.app.transfer.WebDropServer? = null
+    private var refreshWebDropEndpoint: ((host: String, isOffline: Boolean) -> Unit)? = null
     private val qrPanel = QrSwingPanel()
     private lateinit var wifiOfflineGatePanel: JPanel
     private val recvEndpointLabel = JLabel("Starting TLS 1.3…").apply {
@@ -436,9 +437,33 @@ private class DropDesktopFrame : JFrame("DROP") {
             alignmentX = CENTER_ALIGNMENT
             isVisible = false
         }
+        var webDropAdvertisedHost = ""
+        refreshWebDropEndpoint = { host, isOffline ->
+            val srv = activeWebDrop
+            if (srv != null) {
+                if (isOffline || host.isBlank() || host == "127.0.0.1") {
+                    webUrlLabel.foreground = Color(0xFF, 0xB7, 0x4D)
+                    webUrlLabel.text = "Network offline — reconnect Wi-Fi or Hotspot to resume WebDrop."
+                    webQr.isVisible = false
+                } else if (host != webDropAdvertisedHost) {
+                    webDropAdvertisedHost = host
+                    val updatedUrl = srv.buildUrl(host)
+                    webQr.setPayload(updatedUrl)
+                    webQr.isVisible = true
+                    webUrlLabel.foreground = FG_WHITE
+                    webUrlLabel.text = updatedUrl
+                    setStatus("Network changed · WebDrop link updated to $updatedUrl")
+                }
+            }
+        }
         startStopWebBtn = primaryButton("START BROWSER / IPHONE WEBDROP") {
             if (activeWebDrop == null) {
-                val host = lastEndpointHost.ifBlank { "127.0.0.1" }
+                val host = dev.drop.discovery.LocalNetworkUtil.findLocalIpv4Address()
+                    ?: lastEndpointHost.takeIf { it.isNotBlank() && it != "127.0.0.1" }
+                if (host.isNullOrBlank()) {
+                    showActionableError("Connect this PC to Wi-Fi, Ethernet, or your phone's Hotspot before starting WebDrop.", isUsbC = false)
+                    return@primaryButton
+                }
                 val srv = dev.drop.app.transfer.WebDropServer(
                     deviceName = controller.deviceName,
                     receiveDir = controller.receiveDir,
@@ -447,6 +472,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                 )
                 srv.start()
                 activeWebDrop = srv
+                webDropAdvertisedHost = host
                 val url = srv.buildUrl(host)
                 webQr.setPayload(url)
                 webQr.isVisible = true
@@ -459,6 +485,7 @@ private class DropDesktopFrame : JFrame("DROP") {
             } else {
                 activeWebDrop?.stop()
                 activeWebDrop = null
+                webDropAdvertisedHost = ""
                 webQr.isVisible = false
                 addWebFilesBtn.isVisible = false
                 webUrlLabel.foreground = FG_MUTED
@@ -808,14 +835,30 @@ private class DropDesktopFrame : JFrame("DROP") {
                 showActionableError("No authorized USB-C Android phone detected. Plug in cable and allow USB Debugging.", isUsbC = true)
                 return@primaryButton
             }
-            val (ok1, m1) = UsbCBridge.enableForwardPcToPhone()
-            val (ok2, m2) = UsbCBridge.enableReversePhoneToPc()
+            // FOR-15: Support multiple connected ADB devices via explicit device selector dialog.
+            val selectedDevice = if (devices.size == 1) {
+                devices[0]
+            } else {
+                val choices = devices.map { "${it.model} (${it.serial})" }.toTypedArray()
+                val picked = JOptionPane.showInputDialog(
+                    this,
+                    "Multiple Android devices detected. Select the device for USB-C Turbo:",
+                    "Select USB-C Device",
+                    JOptionPane.PLAIN_MESSAGE,
+                    null,
+                    choices,
+                    choices.first(),
+                ) as? String ?: return@primaryButton
+                devices.getOrNull(choices.indexOf(picked)) ?: return@primaryButton
+            }
+            val (ok1, m1) = UsbCBridge.enableForwardPcToPhone(serial = selectedDevice.serial)
+            val (ok2, m2) = UsbCBridge.enableReversePhoneToPc(serial = selectedDevice.serial)
             usbStatusLabel.text = "<html><body style='width:380px;color:#FFFFFF;font-family:monospace;font-size:11px'>" +
                 "$m1<br>$m2</body></html>"
             setStatus(if (ok1 && ok2) "USB-C 2-Way Turbo active" else "$m1 | $m2")
             if (ok1 && ok2) {
                 onUsbTab = false
-                val phoneName = devices.firstOrNull()?.model ?: "USB-C Phone"
+                val phoneName = selectedDevice.model.ifBlank { "USB-C Phone" }
                 val session = DesktopTransferController.ConnectedPhoneSession(
                     deviceName = phoneName,
                     host = "127.0.0.1",
@@ -996,6 +1039,7 @@ private class DropDesktopFrame : JFrame("DROP") {
                         netAdviceLabel.text =
                             "<html><body style='width:310px;color:#9E9E9E;font-family:monospace;font-size:10px'>${snap.advice()}</body></html>"
                     }
+                    refreshWebDropEndpoint?.invoke(ep.host, ep.isOffline)
                 }
             },
             onStatus = { setStatus(it) },
