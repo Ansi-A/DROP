@@ -225,11 +225,15 @@ class WebDropServer(
 
     private fun renderHtml(): String {
         val fileRows = if (sharedFiles.isEmpty()) {
-            "<p class='muted'>No files shared from ${escapeHtml(deviceName)} yet. You can still upload files below.</p>"
+            "<div class='empty'>No files shared by ${escapeHtml(deviceName)} yet.<br>Tap <b>Add Files</b> on ${escapeHtml(deviceName)} and press Refresh — or upload files below.</div>"
         } else {
             sharedFiles.mapIndexed { idx, spec ->
-                "<div class='row'><div><b>${escapeHtml(spec.displayName)}</b><div class='muted'>${formatSize(spec.sizeBytes)}</div></div>" +
-                    "<a class='btn' href='/$sessionToken/download/$idx'>DOWNLOAD</a></div>"
+                val ext = spec.displayName.substringAfterLast('.', "FILE").uppercase().take(4)
+                "<div class='row'>" +
+                    "<div class='badge'>${escapeHtml(ext)}</div>" +
+                    "<div class='meta'><div class='fname'>${escapeHtml(spec.displayName)}</div><div class='muted'>${formatSize(spec.sizeBytes)}</div></div>" +
+                    "<a class='btn' href='/$sessionToken/download/$idx'>DOWNLOAD</a>" +
+                    "</div>"
             }.joinToString("")
         }
         return """
@@ -238,44 +242,107 @@ class WebDropServer(
             <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>DROP · WebDrop (${escapeHtml(deviceName)})</title>
+            <title>DROP · WEBDROP (${escapeHtml(deviceName)})</title>
             <style>
-            body{background:#000;color:#fff;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;margin:0;padding:20px;max-width:640px;margin-inline:auto}
-            h1{margin:0 0 4px;font-size:24px;letter-spacing:2px}
-            .muted{color:#9e9e9e;font-size:12px}
-            .card{border:1px solid #2e2e2e;background:#0e0e0e;padding:16px;border-radius:12px;margin-top:16px}
-            .row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid #1e1e1e}
+            *{box-sizing:border-box}
+            body{background:#000;color:#fff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:0;padding:22px 16px 40px;max-width:620px;margin-inline:auto}
+            .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}
+            .brand{font-size:24px;font-weight:900;letter-spacing:3px}
+            .pill{font-family:ui-monospace,monospace;font-size:11px;border:1px solid #2e2e2e;background:#111;padding:6px 10px;border-radius:999px;color:#d4d4d4}
+            .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#4ade80;margin-right:6px}
+            .card{border:1px solid #262626;background:#0c0c0c;padding:18px;border-radius:16px;margin-top:14px}
+            .card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+            .sec-title{font-family:ui-monospace,monospace;font-size:11px;letter-spacing:1.4px;color:#9e9e9e;font-weight:700}
+            .muted{color:#8a8a8a;font-size:12px;font-family:ui-monospace,monospace}
+            .empty{color:#8a8a8a;font-size:13px;line-height:1.5;padding:12px 4px;text-align:center}
+            .row{display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid #1c1c1c}
             .row:last-child{border-bottom:none}
-            .btn{background:#fff;color:#000;text-decoration:none;font-weight:700;padding:8px 14px;border-radius:8px;border:none;cursor:pointer;font-family:inherit;font-size:12px}
-            input[type=file]{width:100%;margin:10px 0;color:#fff}
-            #st{margin-top:10px;font-size:12px;color:#ccc}
+            .badge{width:42px;height:42px;border-radius:10px;background:#1a1a1a;border:1px solid #2e2e2e;display:flex;align-items:center;justify-content:center;font-family:ui-monospace,monospace;font-size:10px;font-weight:800;flex-shrink:0}
+            .meta{flex:1;min-width:0}
+            .fname{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .btn{background:#fff;color:#000;text-decoration:none;font-weight:800;padding:10px 14px;border-radius:10px;border:none;cursor:pointer;font-size:12px;letter-spacing:.6px;flex-shrink:0}
+            .btn-out{background:#141414;color:#fff;border:1px solid #333;padding:7px 12px;border-radius:8px;cursor:pointer;font-size:11px;font-family:ui-monospace,monospace}
+            .dropzone{border:1.5px dashed #3f3f3f;border-radius:14px;padding:24px 16px;text-align:center;cursor:pointer;background:#111;transition:border-color .15s}
+            .dropzone.over{border-color:#fff;background:#181818}
+            .dz-title{font-weight:800;font-size:15px;margin-bottom:4px}
+            .prog-wrap{display:none;margin-top:14px}
+            .bar-bg{height:8px;border-radius:999px;background:#1f1f1f;overflow:hidden;margin:8px 0}
+            .bar-fill{height:100%;width:0%;background:#fff;transition:width .1s linear}
+            #st{font-family:ui-monospace,monospace;font-size:12px;color:#d4d4d4}
             </style>
             </head>
             <body>
-            <h1>DROP · WEBDROP</h1>
-            <div class="muted">OFFLINE BROWSER MODE · CONNECTED TO ${escapeHtml(deviceName)}</div>
+            <div class="top">
+              <div class="brand">DROP</div>
+              <div class="pill"><span class="dot"></span>${escapeHtml(deviceName)}</div>
+            </div>
+
             <div class="card">
-              <div class="muted" style="margin-bottom:8px">FILES FROM ${escapeHtml(deviceName).uppercase()}</div>
+              <div class="card-head">
+                <div class="sec-title">SEND TO ${escapeHtml(deviceName).uppercase()}</div>
+                <div class="muted">OFFLINE · DIRECT</div>
+              </div>
+              <div class="dropzone" id="dz" onclick="document.getElementById('f').click()">
+                <div class="dz-title">Tap to Pick Files or Drop Here</div>
+                <div class="muted">Photos, videos, PDFs, APKs — any size</div>
+              </div>
+              <input id="f" type="file" multiple style="display:none" onchange="up(this.files)">
+              <div class="prog-wrap" id="pw">
+                <div id="st">Preparing…</div>
+                <div class="bar-bg"><div class="bar-fill" id="bf"></div></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="sec-title">DOWNLOAD FROM ${escapeHtml(deviceName).uppercase()} (${sharedFiles.size})</div>
+                <button class="btn-out" onclick="location.reload()">REFRESH</button>
+              </div>
               $fileRows
             </div>
-            <div class="card">
-              <div class="muted" style="margin-bottom:8px">SEND FILES TO ${escapeHtml(deviceName).uppercase()}</div>
-              <input id="f" type="file" multiple>
-              <button class="btn" onclick="up()">UPLOAD TO DROP</button>
-              <div id="st"></div>
-            </div>
+
             <script>
-            async function up(){
-              const files=document.getElementById('f').files;
+            const dz=document.getElementById('dz');
+            dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('over');});
+            dz.addEventListener('dragleave',()=>dz.classList.remove('over'));
+            dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('over');if(e.dataTransfer.files.length)up(e.dataTransfer.files);});
+
+            function sendOne(file,idx,total){
+              return new Promise((resolve,reject)=>{
+                const xhr=new XMLHttpRequest();
+                const t0=Date.now();
+                xhr.open('POST','/$sessionToken/upload?name='+encodeURIComponent(file.name),true);
+                xhr.upload.onprogress=e=>{
+                  if(!e.lengthComputable)return;
+                  const pct=Math.round((e.loaded/e.total)*100);
+                  const sec=Math.max(0.05,(Date.now()-t0)/1000);
+                  const mbps=(e.loaded/(1024*1024)/sec).toFixed(1);
+                  document.getElementById('bf').style.width=pct+'%';
+                  document.getElementById('st').textContent='Uploading ('+(idx+1)+'/'+total+'): '+file.name+' · '+pct+'% · '+mbps+' MB/s';
+                };
+                xhr.onload=()=>xhr.status===200?resolve():reject(xhr.responseText||('HTTP '+xhr.status));
+                xhr.onerror=()=>reject('Connection dropped');
+                xhr.send(file);
+              });
+            }
+
+            async function up(fileList){
+              const files=Array.from(fileList||[]);
+              if(!files.length)return;
+              const pw=document.getElementById('pw');
               const st=document.getElementById('st');
-              if(!files.length){st.textContent='Pick at least one file first.';return;}
-              for(let i=0;i<files.length;i++){
-                const f=files[i];
-                st.textContent='Uploading ('+(i+1)+'/'+files.length+'): '+f.name+'...';
-                const r=await fetch('/$sessionToken/upload?name='+encodeURIComponent(f.name),{method:'POST',body:f});
-                if(!r.ok){st.textContent='Failed: '+(await r.text());return;}
+              const bf=document.getElementById('bf');
+              pw.style.display='block';
+              bf.style.width='0%';
+              try{
+                for(let i=0;i<files.length;i++){
+                  await sendOne(files[i],i,files.length);
+                }
+                bf.style.width='100%';
+                st.textContent='Sent '+files.length+' file(s) to ${escapeHtml(deviceName)}!';
+              }catch(err){
+                st.textContent='Upload failed: '+err;
               }
-              st.textContent='Done! Uploaded '+files.length+' file(s).';
             }
             </script>
             </body>

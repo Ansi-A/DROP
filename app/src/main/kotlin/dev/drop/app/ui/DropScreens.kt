@@ -281,6 +281,12 @@ fun DropAppRoot(
                             onDelete = onDeleteReceivedFile,
                             onBack = onReturnHome,
                         )
+
+                        DropScreen.WEBDROP -> WebDropScreen(
+                            state = state,
+                            onAddFiles = onPickFiles,
+                            onStop = onStopWebDrop,
+                        )
                     }
                 }
             }
@@ -314,43 +320,6 @@ fun DropAppRoot(
                     onStartWebDrop()
                 },
                 onDismiss = { showPcSheet = false },
-            )
-        }
-
-        state.webDropUrl?.let { webUrl ->
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = onStopWebDrop,
-                containerColor = MaterialTheme.colorScheme.surface,
-                title = {
-                    Text(
-                        "WEBDROP · BROWSER / IPHONE",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 15.sp,
-                    )
-                },
-                text = {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        QrCodeCanvas(payload = webUrl, modifier = Modifier.size(210.dp))
-                        Text(
-                            text = webUrl,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                        )
-                        Text(
-                            text = "Scan on any iPhone, iPad, or laptop browser — zero app install needed. Supports both downloads & uploads offline.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(onClick = onStopWebDrop) { Text("STOP WEBDROP") }
-                },
             )
         }
     }
@@ -2133,6 +2102,107 @@ private fun ReceivedFilesScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebDropScreen(
+    state: DropUiState,
+    onAddFiles: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val webUrl = state.webDropUrl.orEmpty()
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ScreenHeader(title = "WEBDROP · BROWSER", onBack = onStop)
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "SHARE WITH ANY IPHONE OR LAPTOP (NO APP NEEDED)",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "1. Connect both devices to the same Hotspot or Wi-Fi.\n2. Scan this QR on Safari/Chrome.\n3. Tap Add Files below to share — or upload from browser straight to Downloads/DROP.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (webUrl.isNotBlank()) {
+                QrCodeCanvas(payload = webUrl, modifier = Modifier.size(210.dp))
+                Text(
+                    text = webUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Text(
+                text = if (state.selectedFiles.isEmpty()) "0 FILES SHARED TO BROWSER YET"
+                else "${state.selectedFiles.size} FILE(S) READY FOR BROWSER DOWNLOAD",
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = onAddFiles,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+            ) {
+                Icon(DropIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("ADD FILES TO SHARE IN BROWSER", fontWeight = FontWeight.Black)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { if (webUrl.isNotBlank()) clipboard.setText(AnnotatedString(webUrl)) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("COPY LINK")
+                }
+                OutlinedButton(
+                    onClick = onStop,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("STOP")
                 }
             }
         }

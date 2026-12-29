@@ -67,6 +67,7 @@ enum class DropScreen {
     TRANSFER_PROGRESS,
     TRANSFER_DONE,
     RECEIVED_FILES,
+    WEBDROP,
 }
 
 data class PendingConnectionInfo(
@@ -267,14 +268,19 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         server.start()
         activeWebDrop = server
         val url = server.buildUrl(host)
-        _uiState.update { it.copy(webDropUrl = url, errorBanner = null) }
-        setStatus("WebDrop ready · Open $url on iPhone/iPad or any browser")
+        _uiState.update { it.copy(screen = DropScreen.WEBDROP, webDropUrl = url, errorBanner = null) }
+        setStatus("WebDrop active · Scan QR or open $url in any browser")
     }
 
     fun stopWebDropSession() {
         runCatching { activeWebDrop?.stop() }
         activeWebDrop = null
-        _uiState.update { it.copy(webDropUrl = null) }
+        _uiState.update {
+            it.copy(
+                webDropUrl = null,
+                screen = if (it.screen == DropScreen.WEBDROP) DropScreen.HOME else it.screen,
+            )
+        }
     }
 
     fun toggleAutoAccept() {
@@ -705,6 +711,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (added) {
                 syncSelectionState()
+                activeWebDrop?.setSharedFiles(selectedById.values.toList())
                 _uiState.update { it.copy(errorBanner = null) }
             }
         }
