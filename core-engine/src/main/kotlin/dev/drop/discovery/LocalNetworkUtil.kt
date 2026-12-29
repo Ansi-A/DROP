@@ -23,7 +23,7 @@ object LocalNetworkUtil {
 
     private val EXCLUDED_NAME_PREFIXES = listOf(
         "lo",
-        "rmnet", "ccmni", "pdp", "clat", "v4-rmnet",
+        "rmnet", "ccmni", "pdp", "clat", "v4-", "ims", "epdg", "wwan", "radio",
         "tun", "utun", "tap", "ppp", "wg", "tailscale", "zt", "nordlynx", "proton",
         "docker", "br-", "virbr", "veth", "cni", "flannel", "kube", "podman", "cali",
         "vboxnet", "vmnet", "lxc", "lxdbr", "ham", "npcap", "anpi", "awdl", "llw",

@@ -83,6 +83,7 @@ enum class SystemActionKind {
     ENABLE_WIFI,
     ENABLE_BLUETOOTH,
     OPEN_HOTSPOT_SETTINGS,
+    OPEN_LOCATION_SETTINGS,
     RETRY_CONNECT,
 }
 
@@ -360,6 +361,23 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     private fun isHotspotActive(): Boolean =
         runCatching { LocalNetworkUtil.findHotspotIpv4Address() != null }.getOrDefault(false)
 
+    private fun isLocationEnabled(): Boolean {
+        val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? android.location.LocationManager
+            ?: return true
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            runCatching { lm.isLocationEnabled }.getOrDefault(true)
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching {
+                android.provider.Settings.Secure.getInt(
+                    appContext.contentResolver,
+                    android.provider.Settings.Secure.LOCATION_MODE,
+                    android.provider.Settings.Secure.LOCATION_MODE_OFF,
+                ) != android.provider.Settings.Secure.LOCATION_MODE_OFF
+            }.getOrDefault(true)
+        }
+    }
+
     private fun isWifiOrHotspotActive(): Boolean = isWifiEnabled() || isHotspotActive()
 
     private fun isUsbCableConnected(): Boolean {
@@ -445,6 +463,12 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
+        if (!isLocationEnabled()) {
+            val msg = "Location is OFF — Android requires Location ON to start Direct Hotspot / Wi-Fi Direct."
+            setStatus(msg, StatusAction("Enable Location", SystemActionKind.OPEN_LOCATION_SETTINGS))
+            _uiState.update { it.copy(errorBanner = msg) }
+            return
+        }
         if (!hotspotStartInFlight.compareAndSet(false, true)) return
 
         // 1. Try 5 GHz Wi-Fi Direct first (automatically downgrades to 2.4 GHz if a 2.4 GHz-only peer asks via BLE)
@@ -509,14 +533,23 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             bleDiscovery.startAdvertising(lanUri) { }
                         }
                         val localIp = _uiState.value.discovery.localHost ?: "LAN"
-                        val action = if (hsReason.contains("hotspot", ignoreCase = true) || hsReason.contains("tether", ignoreCase = true)) {
-                            StatusAction("Hotspot Settings", SystemActionKind.OPEN_HOTSPOT_SETTINGS)
-                        } else {
-                            StatusAction("Wi-Fi Settings", SystemActionKind.ENABLE_WIFI)
+                        val action = when {
+                            !isLocationEnabled() -> StatusAction("Enable Location", SystemActionKind.OPEN_LOCATION_SETTINGS)
+                            hsReason.contains("hotspot", ignoreCase = true) || hsReason.contains("tether", ignoreCase = true) ->
+                                StatusAction("Hotspot Settings", SystemActionKind.OPEN_HOTSPOT_SETTINGS)
+                            else -> StatusAction("Wi-Fi Settings", SystemActionKind.ENABLE_WIFI)
                         }
-                        setStatus("Hotspot busy ($hsReason) -> Fallback to Wi-Fi ($localIp)", action)
+                        val friendlyMsg = when {
+                            !isLocationEnabled() ->
+                                "Turn on Location (GPS) so DROP can start Direct Hotspot — currently on Wi-Fi ($localIp)."
+                            hsReason.contains("incompatible", ignoreCase = true) || hsReason.contains("tether", ignoreCase = true) ->
+                                "Mobile Hotspot is already ON — turn it OFF for 1-tap Direct Hotspot, or connect the sender to your Hotspot."
+                            else ->
+                                "Direct Hotspot unavailable ($hsReason) — using Wi-Fi ($localIp)."
+                        }
+                        setStatus(friendlyMsg, action)
                         if (!silentOnFail) {
-                            _uiState.update { it.copy(errorBanner = "$hsReason — fell back to Wi-Fi.") }
+                            _uiState.update { it.copy(errorBanner = friendlyMsg) }
                         }
                     },
                 )

@@ -44,11 +44,16 @@ object DropErrorTranslator {
                 )
             }
 
-            low.contains("timed out") || low.contains("timeout") -> {
+            low.contains("timed out") || low.contains("timeout") || low.contains("after 10000ms") -> {
+                val crossSubnet = low.contains("failed to connect to /") && low.contains("from /")
                 FriendlyError(
-                    title = "Connection timed out",
-                    reason = "The other device took too long to respond (weak signal, firewall, or wrong Wi-Fi).",
-                    actionHint = "Make sure both devices are on the same Phone Hotspot (not blocked by a firewall) and tap Retry — your progress is saved.",
+                    title = if (crossSubnet) "Wi-Fi router is blocking device-to-device transfers" else "Connection timed out",
+                    reason = if (crossSubnet) {
+                        "Your university/hostel Wi-Fi has Client Isolation or placed these devices on different subnets."
+                    } else {
+                        "The other device took too long to respond (weak signal, firewall, or wrong Wi-Fi)."
+                    },
+                    actionHint = "On the receiver, make sure Location is ON and regular Mobile Hotspot is OFF, then use DROP's Direct Hotspot (or connect both devices to one phone's Hotspot).",
                 )
             }
 

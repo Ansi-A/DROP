@@ -197,6 +197,10 @@ class MainActivity : ComponentActivity() {
                                     }
                             }
 
+                            SystemActionKind.OPEN_LOCATION_SETTINGS -> {
+                                runCatching { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                            }
+
                             SystemActionKind.RETRY_CONNECT -> {
                                 viewModel.retryLastTransfer()
                             }
