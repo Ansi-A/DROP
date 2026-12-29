@@ -172,6 +172,7 @@ class WebDropServer(
         }
         val ss = ServerSocket().apply {
             reuseAddress = true
+            runCatching { receiveBufferSize = 1024 * 1024 }
             bind(InetSocketAddress(bindPort))
         }
         serverSocket = ss
@@ -226,8 +227,13 @@ class WebDropServer(
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             s.soTimeout = 30_000
-            val inp = BufferedInputStream(s.getInputStream(), 64 * 1024)
-            val out = BufferedOutputStream(s.getOutputStream(), 64 * 1024)
+            runCatching {
+                s.tcpNoDelay = true
+                s.receiveBufferSize = 1024 * 1024
+                s.sendBufferSize = 1024 * 1024
+            }
+            val inp = BufferedInputStream(s.getInputStream(), 256 * 1024)
+            val out = BufferedOutputStream(s.getOutputStream(), 256 * 1024)
 
             val requestLine = try {
                 readAsciiLine(inp)
@@ -408,7 +414,7 @@ class WebDropServer(
                 out.flush()
                 return
             }
-            val buf = ByteArray(64 * 1024)
+            val buf = ByteArray(256 * 1024)
             var lastEmitMs = 0L
             emitState(
                 WebDropPhase.DOWNLOADING,
@@ -463,7 +469,7 @@ class WebDropServer(
             ?: "browser_upload_${System.currentTimeMillis()}"
 
         val uploadId = uploadSeq.incrementAndGet()
-        val buf = ByteArray(64 * 1024)
+        val buf = ByteArray(256 * 1024)
 
         // FOR-02: When an uploadTargetFactory is supplied (Android 10-15 Scoped Storage via MediaStore
         // or staged handle), stream directly into the WritableFileHandle and commit atomically instead
