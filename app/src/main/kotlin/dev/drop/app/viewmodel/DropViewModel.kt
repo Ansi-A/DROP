@@ -288,6 +288,13 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         server.start()
         activeWebDrop = server
         val url = server.buildUrl(host)
+        // FOR-07: Keep foreground service + WakeLock/WifiLock active while WebDrop serves browser transfers.
+        DropTransferService.updateProgress(
+            appContext,
+            "DROP WebDrop Active",
+            "Browser link ready · $url",
+            0,
+        )
         _uiState.update { it.copy(screen = DropScreen.WEBDROP, webDropUrl = url, errorBanner = null) }
         setStatus("WebDrop active · Scan QR or open $url in any browser")
 
@@ -320,8 +327,12 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     fun stopWebDropSession() {
         webDropNetworkMonitorJob?.cancel()
         webDropNetworkMonitorJob = null
+        val hadServer = activeWebDrop != null
         runCatching { activeWebDrop?.stop() }
         activeWebDrop = null
+        if (hadServer) {
+            DropTransferService.stop(appContext)
+        }
         _uiState.update {
             it.copy(
                 webDropUrl = null,
@@ -1541,6 +1552,8 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun stopActiveWork() {
+        // FOR-06: Always stop any running WebDrop server when switching modes or clearing ViewModel.
+        stopWebDropSession()
         isConnecting.set(false)
         receiverSessionActive.set(false)
         activeConnectedPeer = null

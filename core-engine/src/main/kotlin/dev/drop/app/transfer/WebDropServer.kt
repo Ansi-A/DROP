@@ -211,6 +211,13 @@ class WebDropServer(
                 }
             }
 
+            // FOR-12: DNS rebinding protection — reject requests carrying external domain Host headers.
+            val hostHeader = headers["host"]
+            if (!isAllowedHostHeader(hostHeader)) {
+                writeSimpleResponse(out, 403, "Forbidden", "text/plain", "Forbidden Host header.")
+                return
+            }
+
             val pathOnly = rawTarget.substringBefore('?')
             val query = rawTarget.substringAfter('?', "")
             val prefix = "/$sessionToken"
@@ -262,13 +269,17 @@ class WebDropServer(
         }
     }
 
-    private fun streamDownload(out: OutputStream, spec: OutgoingFileSpec) {
+    private fun streamDownload(out: OutputStream, rawSpec: OutgoingFileSpec) {
+        // FOR-05: Materialize lazy specs (e.g. split-APK .apks bundles) so Content-Length is exact.
+        val spec = rawSpec.prepareBeforeSend?.invoke() ?: rawSpec
         val safeName = SafeFileNaming.sanitizeFileName(spec.displayName)
         val header = buildString {
             append("HTTP/1.1 200 OK\r\n")
             append("Content-Type: application/octet-stream\r\n")
             append("Content-Disposition: attachment; filename=\"$safeName\"\r\n")
             append("Content-Length: ${spec.sizeBytes}\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(header.toByteArray(StandardCharsets.US_ASCII))
@@ -631,10 +642,32 @@ class WebDropServer(
 
     private fun writeSimpleResponse(out: OutputStream, code: Int, reason: String, contentType: String, body: String) {
         val bytes = body.toByteArray(StandardCharsets.UTF_8)
-        val header = "HTTP/1.1 $code $reason\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        val header = "HTTP/1.1 $code $reason\r\n" +
+            "Content-Type: $contentType\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "X-Content-Type-Options: nosniff\r\n" +
+            "Connection: close\r\n\r\n"
         out.write(header.toByteArray(StandardCharsets.US_ASCII))
         out.write(bytes)
         out.flush()
+    }
+
+    fun isAllowedHostHeader(hostHeader: String?): Boolean {
+        if (hostHeader.isNullOrBlank()) return true
+        val trimmed = hostHeader.trim().lowercase()
+        val hostOnly = if (trimmed.startsWith("[")) {
+            trimmed.substringAfter("[").substringBefore("]")
+        } else {
+            trimmed.substringBeforeLast(':')
+        }
+        if (hostOnly == "localhost" || hostOnly == "127.0.0.1" || hostOnly == "::1") return true
+        // Allow raw IPv4 literals (private/hotspot/LAN IPs); reject arbitrary external DNS domains
+        val parts = hostOnly.split('.')
+        if (parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }) {
+            return true
+        }
+        return false
     }
 
     private fun readAsciiLine(inp: InputStream): String? {
