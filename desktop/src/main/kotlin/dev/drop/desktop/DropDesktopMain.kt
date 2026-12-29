@@ -199,10 +199,18 @@ private class DropDesktopFrame : JFrame("DROP") {
 
         add(buildHeader(), BorderLayout.NORTH)
 
+        val pcWebScroll = JScrollPane(buildPcWebPanel()).apply {
+            border = BorderFactory.createEmptyBorder()
+            viewport.background = BG_BLACK
+            background = BG_BLACK
+            horizontalScrollBarPolicy = javax.swing.ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+            verticalScrollBarPolicy = javax.swing.ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
         cardHost.add(buildPairQrPanel(), "PAIR")
         cardHost.add(buildConnectedSessionPanel(), "SESSION")
         cardHost.add(buildUsbPanel(), "USB")
-        cardHost.add(buildPcWebPanel(), "PCWEB")
+        cardHost.add(pcWebScroll, "PCWEB")
         cardHost.add(buildProgressPanel(), "PROGRESS")
         add(cardHost, BorderLayout.CENTER)
         add(buildStatusBar(), BorderLayout.SOUTH)
@@ -256,7 +264,10 @@ private class DropDesktopFrame : JFrame("DROP") {
                 "About DROP",
                 JOptionPane.INFORMATION_MESSAGE,
             )
-        }.apply { preferredSize = Dimension(36, 32) }
+        }.apply {
+            preferredSize = Dimension(36, 32)
+            toolTipText = "About DROP & Receive Folder"
+        }
 
         val topRow = JPanel(BorderLayout()).apply {
             background = BG_BLACK
@@ -287,22 +298,28 @@ private class DropDesktopFrame : JFrame("DROP") {
             setStatus(
                 if (opened) "Connect to your phone's Mobile Hotspot — QR updates automatically" else "Open your OS Wi-Fi menu and connect to your phone's Hotspot",
             )
-        }
+        }.apply { toolTipText = "Open OS Wi-Fi settings to connect to your phone's Hotspot" }
         netBanner.add(netTextCol, BorderLayout.CENTER)
         netBanner.add(switchNetBtn, BorderLayout.EAST)
 
         // 3 Bold Mode Buttons
-        wirelessTabBtn = primaryButton("PHONE (QR)") { showWirelessView() }
+        wirelessTabBtn = primaryButton("PHONE (QR)") { showWirelessView() }.apply {
+            toolTipText = "Pair with Android over Wi-Fi or Hotspot via QR code"
+        }
         usbTabBtn = outlineButton("USB-C CABLE") {
             onUsbTab = true
             refreshUsbDevicesAsync()
             setActiveMode(1)
             cardLayout.show(cardHost, "USB")
+        }.apply {
+            toolTipText = "High-speed 2-way cable transfer over USB-C (no Wi-Fi needed)"
         }
-        pcWebTabBtn = outlineButton("PC / BROWSER") {
+        pcWebTabBtn = outlineButton("PC & WEBDROP") {
             onUsbTab = false
             setActiveMode(2)
             cardLayout.show(cardHost, "PCWEB")
+        }.apply {
+            toolTipText = "Connect to another PC or share with iPhone/iPad/any browser (WebDrop)"
         }
         val navRow = JPanel(GridLayout(1, 3, 8, 0)).apply {
             background = BG_BLACK
@@ -777,17 +794,37 @@ private class DropDesktopFrame : JFrame("DROP") {
 
         val pairNewBtn = outlineButton("QR") {
             cardLayout.show(cardHost, "PAIR")
+        }.apply { toolTipText = "Show pairing QR code" }
+        val disconnectBtn = outlineButton("DISCONNECT") {
+            val active = controller.connectedPhone
+            if (active?.viaUsbC == true) {
+                UsbCBridge.clearTunnels()
+            }
+            controller.clearConnectedPhone()
+            addSessionLog("Disconnected from ${active?.deviceName ?: "peer"}")
+            setStatus("Disconnected · Ready to pair")
+            showWirelessView()
+        }.apply { toolTipText = "Disconnect current 2-way session" }
+        val peerActions = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0)).apply {
+            background = SURFACE
+            add(pairNewBtn)
+            add(disconnectBtn)
         }
         peerCard.add(peerCol, BorderLayout.CENTER)
-        peerCard.add(pairNewBtn, BorderLayout.EAST)
+        peerCard.add(peerActions, BorderLayout.EAST)
 
         // Interactive Drop + Click Zone for effortless PC -> Phone sending
+        val normalDropBorder = BorderFactory.createCompoundBorder(
+            BorderFactory.createDashedBorder(FG_MUTED, 6f, 4f),
+            BorderFactory.createEmptyBorder(30, 18, 30, 18),
+        )
+        val hoverDropBorder = BorderFactory.createCompoundBorder(
+            BorderFactory.createDashedBorder(FG_WHITE, 6f, 4f),
+            BorderFactory.createEmptyBorder(30, 18, 30, 18),
+        )
         val dropZone = JPanel(BorderLayout()).apply {
             background = SURFACE_HI
-            border = BorderFactory.createCompoundBorder(
-                BorderFactory.createDashedBorder(FG_MUTED, 6f, 4f),
-                BorderFactory.createEmptyBorder(30, 18, 30, 18),
-            )
+            border = normalDropBorder
             cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         }
         val dropLabel = JLabel(
@@ -802,6 +839,12 @@ private class DropDesktopFrame : JFrame("DROP") {
         dropZone.add(dropLabel, BorderLayout.CENTER)
 
         dropZone.addMouseListener(object : MouseAdapter() {
+            override fun mouseEntered(e: MouseEvent) {
+                dropZone.border = hoverDropBorder
+            }
+            override fun mouseExited(e: MouseEvent) {
+                dropZone.border = normalDropBorder
+            }
             override fun mouseClicked(e: MouseEvent) {
                 pickAndSendToConnectedPhone()
             }
@@ -948,7 +991,12 @@ private class DropDesktopFrame : JFrame("DROP") {
         val panel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             background = BG_BLACK
-            border = BorderFactory.createEmptyBorder(30, 28, 24, 28)
+            border = BorderFactory.createEmptyBorder(26, 28, 24, 28)
+        }
+        val transferHeader = JLabel("ACTIVE TRANSFER · TLS ENCRYPTED").apply {
+            foreground = FG_MUTED
+            font = Font(Font.MONOSPACED, Font.BOLD, 11)
+            alignmentX = LEFT_ALIGNMENT
         }
         speedHeroLabel.alignmentX = LEFT_ALIGNMENT
         progressBar.alignmentX = LEFT_ALIGNMENT
@@ -956,14 +1004,17 @@ private class DropDesktopFrame : JFrame("DROP") {
         progressBytesLabel.alignmentX = LEFT_ALIGNMENT
         progressLinkBadge.alignmentX = LEFT_ALIGNMENT
 
-        val cancelBtn = outlineButton("CANCEL") {
+        val cancelBtn = outlineButton("CANCEL TRANSFER") {
             controller.cancelActiveTransfer()
             showWirelessView()
         }.apply {
             maximumSize = Dimension(440, 44)
             alignmentX = LEFT_ALIGNMENT
+            toolTipText = "Cancel the active transfer and return to session view"
         }
 
+        panel.add(transferHeader)
+        panel.add(Box.createVerticalStrut(8))
         panel.add(speedHeroLabel)
         panel.add(Box.createVerticalStrut(16))
         panel.add(progressBar)

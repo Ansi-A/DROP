@@ -188,22 +188,35 @@ fun DropAppRoot(
                 state.errorBanner?.let { err ->
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onBackground),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 12.dp),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = err,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = onDismissError) { Text("OK") }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "NOTICE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.2.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = err,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            TextButton(onClick = onDismissError) {
+                                Text("OK", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -280,6 +293,7 @@ fun DropAppRoot(
                             files = state.receivedFiles,
                             onOpenOrInstall = onOpenOrInstallFile,
                             onDelete = onDeleteReceivedFile,
+                            onStartReceive = onStartReceive,
                             onBack = onReturnHome,
                         )
 
@@ -574,7 +588,9 @@ private fun HomeScreen(
     val unusedSelect = onSelectChunkSize
 
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
@@ -663,7 +679,7 @@ private fun HomeScreen(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // Primary hero SEND card — pure stark contrast
             Surface(
                 onClick = onStartSend,
@@ -672,7 +688,7 @@ private fun HomeScreen(
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(108.dp),
+                    .height(98.dp),
             ) {
                 Row(
                     modifier = Modifier
@@ -712,7 +728,7 @@ private fun HomeScreen(
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(108.dp),
+                    .height(98.dp),
             ) {
                 Row(
                     modifier = Modifier
@@ -961,8 +977,15 @@ private fun FileSelectionScreen(
             value = state.searchQuery,
             onValueChange = onSearchQueryChange,
             leadingIcon = {
-                Icon(DropIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(DropIcons.Search, contentDescription = "Search", modifier = Modifier.size(18.dp))
             },
+            trailingIcon = if (state.searchQuery.isNotEmpty()) {
+                {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
+                        Icon(DropIcons.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                    }
+                }
+            } else null,
             placeholder = { Text("Search ${activeCategory.label.lowercase()}…") },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
@@ -1065,7 +1088,18 @@ private fun FileSelectionScreen(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(strokeWidth = 2.dp)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp)
+                        Text(
+                            text = "Loading ${activeCategory.label.lowercase()}…",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
@@ -1076,14 +1110,28 @@ private fun FileSelectionScreen(
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = if (state.searchQuery.isNotBlank()) {
-                            "No matches for \"${state.searchQuery}\""
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = if (state.searchQuery.isNotBlank()) {
+                                "No matches for \"${state.searchQuery}\""
+                            } else {
+                                "No ${activeCategory.label.lowercase()} found."
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (state.searchQuery.isNotBlank()) {
+                            OutlinedButton(onClick = { onSearchQueryChange("") }) {
+                                Text("CLEAR SEARCH")
+                            }
                         } else {
-                            "No ${activeCategory.label.lowercase()} found."
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                            OutlinedButton(onClick = onPickFiles) {
+                                Text("BROWSE STORAGE")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1605,7 +1653,9 @@ private fun ConnectionConfirmationScreen(
 ) {
     val info = state.pendingConnection ?: return
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1652,6 +1702,12 @@ private fun ConnectionConfirmationScreen(
                     Text(
                         text = info.sasCode.formattedWords,
                         style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Verify this 6-digit code matches the other device before accepting.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -1722,12 +1778,16 @@ private fun TransferProgressScreen(
 ) {
     val prog = state.progress
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            val dirLabel = if (state.role == DropRole.SENDER) "SENDING" else "RECEIVING"
+            val peerSuffix = state.connectedPeerName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
             Text(
-                text = if (state.role == DropRole.SENDER) "SENDING" else "RECEIVING",
+                text = "$dirLabel$peerSuffix",
                 style = MaterialTheme.typography.labelLarge,
                 fontFamily = FontFamily.Monospace,
                 letterSpacing = 2.sp,
@@ -1826,8 +1886,18 @@ private fun TransferProgressScreen(
                     }
                 }
             } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text("Establishing TLS 1.3 stream…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                )
+                Text(
+                    text = "Securing encrypted TLS 1.3 stream…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 
@@ -1855,7 +1925,9 @@ private fun TransferCompletedScreen(
 ) {
     val result = state.result
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(
@@ -2059,6 +2131,7 @@ private fun ReceivedFilesScreen(
     files: List<ReceivedFileItem>,
     onOpenOrInstall: (File) -> Unit,
     onDelete: (File) -> Unit,
+    onStartReceive: () -> Unit,
     onBack: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
@@ -2072,11 +2145,37 @@ private fun ReceivedFilesScreen(
                     .fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    "Files you receive appear here for one-tap install and open.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                ) {
+                    Icon(
+                        imageVector = DropIcons.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(44.dp),
+                    )
+                    Text(
+                        text = "NO RECEIVED FILES YET",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.4.sp,
+                    )
+                    Text(
+                        text = "Files received via Wi-Fi, USB-C, or WebDrop are saved to Downloads/DROP and appear here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = onStartReceive,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("RECEIVE FILES", fontWeight = FontWeight.Bold)
+                    }
+                }
             }
         } else {
             LazyColumn(
