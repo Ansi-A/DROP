@@ -2678,6 +2678,7 @@ private fun WebDropScreen(
 private fun TurboPulseRing(
     active: Boolean,
     modifier: Modifier = Modifier,
+    showCenterDot: Boolean = true,
 ) {
     val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "turbo-pulse")
     val pulse by transition.animateFloat(
@@ -2715,11 +2716,13 @@ private fun TurboPulseRing(
                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f),
             )
         }
-        drawCircle(
-            color = ringColor,
-            radius = maxR * 0.26f,
-            center = androidx.compose.ui.geometry.Offset(cx, cy),
-        )
+        if (showCenterDot) {
+            drawCircle(
+                color = ringColor,
+                radius = maxR * 0.26f,
+                center = androidx.compose.ui.geometry.Offset(cx, cy),
+            )
+        }
     }
 }
 
@@ -2758,6 +2761,7 @@ private fun ExtremeTurboScreen(
                 TurboPulseRing(
                     active = state.turboUsbReady || state.turboWifiReady,
                     modifier = Modifier.fillMaxSize(),
+                    showCenterDot = false,
                 )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(

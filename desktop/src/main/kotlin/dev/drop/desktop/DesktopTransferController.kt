@@ -60,6 +60,9 @@ class DesktopTransferController(
         val secondaryPort: Int = 0,
     )
 
+    val receiverPort: Int
+        get() = activeServer?.port ?: UsbCBridge.USB_PORT
+
     @Volatile
     var autoAcceptIncoming: Boolean = false
 
@@ -267,12 +270,16 @@ class DesktopTransferController(
                                         currentTransferIdHex = ChunkHasher.toHex(manifest.transferId)
                                         transferInProgress.set(true)
                                         onLinkInfo("$modeLabel · 4L ${activeConn.tlsProtocol}")
+                                        val existingSecondaryHost = connectedPhone?.secondaryHost
+                                        val existingSecondaryPort = connectedPhone?.secondaryPort ?: 0
                                         val session = ConnectedPhoneSession(
                                             deviceName = peerName,
                                             host = if (isUsb) "127.0.0.1" else remoteHost,
                                             port = if (isUsb) UsbCBridge.USB_PC_TO_PHONE_PORT else UsbCBridge.USB_PORT,
                                             viaUsbC = isUsb,
                                             tlsProtocol = activeConn.tlsProtocol,
+                                            secondaryHost = if (isUsb) existingSecondaryHost else existingSecondaryHost,
+                                            secondaryPort = if (isUsb) existingSecondaryPort else existingSecondaryPort,
                                         )
                                         connectedPhone = session
                                         onPeerConnected(session)
@@ -281,6 +288,8 @@ class DesktopTransferController(
                                     },
                                     cancelFlag = cancelFlag,
                                     onProgress = onProgress,
+                                    localSecondaryHost = LocalNetworkUtil.findLocalIpv4Address(),
+                                    localSecondaryPort = server.port,
                                 )
                             } finally {
                                 transferInProgress.set(false)
@@ -288,20 +297,25 @@ class DesktopTransferController(
                             if (MultiLaneTransferCoordinator.isHeartbeat(result)) {
                                 continue
                             }
-                            val pairedName = MultiLaneTransferCoordinator.extractPairedPeerName(result)
-                            if (pairedName != null) {
+                            val pairedInfo = MultiLaneTransferCoordinator.extractPairedPeerInfo(result)
+                            if (pairedInfo != null) {
                                 val peerFpHex = ChunkHasher.toHex(activeConn.peerFingerprintSha256)
                                 approvedPeerFingerprints += peerFpHex
                                 val session = ConnectedPhoneSession(
-                                    deviceName = pairedName,
+                                    deviceName = pairedInfo.deviceName,
                                     host = if (isUsb) "127.0.0.1" else remoteHost,
                                     port = if (isUsb) UsbCBridge.USB_PC_TO_PHONE_PORT else UsbCBridge.USB_PORT,
                                     viaUsbC = isUsb,
                                     tlsProtocol = activeConn.tlsProtocol,
+                                    secondaryHost = pairedInfo.secondaryHost ?: connectedPhone?.secondaryHost,
+                                    secondaryPort = pairedInfo.secondaryPort.takeIf { it in 1..65535 }
+                                        ?: connectedPhone?.secondaryPort
+                                        ?: UsbCBridge.USB_PORT,
                                 )
                                 connectedPhone = session
                                 onPeerConnected(session)
-                                onStatus("Paired with $pairedName ($modeLabel) · Drop files here to send to phone!")
+                                val bondTag = if (session.secondaryHost != null) " · Dual-Pipe (${session.secondaryHost})" else ""
+                                onStatus("Paired with ${pairedInfo.deviceName} ($modeLabel$bondTag) · Drop files here to send to phone!")
                                 continue
                             }
                             onCompleted(result)

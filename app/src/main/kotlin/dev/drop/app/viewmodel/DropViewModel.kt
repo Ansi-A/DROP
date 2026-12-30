@@ -164,6 +164,10 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     private var activeConnectedPeer: DiscoveredPeer? = null
     private var activeTargetHost: String? = null
     private var activeSocketFactory: javax.net.SocketFactory? = null
+    @Volatile
+    private var pairedPcWirelessHost: String? = null
+    @Volatile
+    private var pairedPcWirelessPort: Int = LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT
     private val receiverSessionActive = AtomicBoolean(false)
 
     private val _uiState = MutableStateFlow(DropUiState())
@@ -392,7 +396,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshExtremeTurboCapacities() {
         val usbConnected = isUsbCableConnected()
         val usbMbps = if (usbConnected) 240 else 0 // ~30 MB/s realistic USB 2.0/ADB throughput
-        val hotspotIp = LocalNetworkUtil.findHotspotIpv4Address()
+        val hotspotIp = LocalNetworkUtil.findStrictHotspotIpv4Address()
         val wifiIp = LocalNetworkUtil.findLocalIpv4Address()
         val wm = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val linkMbps = runCatching { wm?.connectionInfo?.linkSpeed ?: 0 }.getOrDefault(0).coerceAtLeast(0)
@@ -434,6 +438,37 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
         }
         val action = if (!s.turboWifiReady) StatusAction("Open Hotspot", SystemActionKind.OPEN_HOTSPOT_SETTINGS) else null
         setStatus(msg, action)
+        if (s.turboUsbReady) {
+            val localWirelessIp = LocalNetworkUtil.findStrictHotspotIpv4Address() ?: LocalNetworkUtil.findLocalIpv4Address()
+            val localName = _uiState.value.deviceName
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = runCatching {
+                    MultiLaneTransferCoordinator.pairWithPeer(
+                        host = "127.0.0.1",
+                        port = 44590,
+                        localDeviceName = localName,
+                        connectTimeoutMs = 2_500,
+                        localSecondaryHost = localWirelessIp,
+                        localSecondaryPort = LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT,
+                    )
+                }.getOrNull()
+                if (res != null) {
+                    peerTrustPolicy.approvePeer(res.remoteFingerprintHex)
+                    res.remoteSecondaryHost?.let {
+                        pairedPcWirelessHost = it
+                        pairedPcWirelessPort = res.remoteSecondaryPort.takeIf { p -> p in 1..65535 }
+                            ?: LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT
+                    }
+                    val bondMsg = if (pairedPcWirelessHost != null) {
+                        "Extreme Turbo bonded with ${res.remoteDeviceName} · USB-C + Wireless ($pairedPcWirelessHost)"
+                    } else {
+                        "USB-C paired with ${res.remoteDeviceName} · Ready to Send or Receive"
+                    }
+                    _uiState.update { it.copy(connectedPeerName = res.remoteDeviceName, isSessionConnected = true) }
+                    setStatus(bondMsg)
+                }
+            }
+        }
     }
 
     fun startExtremeTurboSend() {
@@ -786,8 +821,29 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             onProgress = { prog ->
                                 _uiState.update { it.copy(screen = DropScreen.TRANSFER_PROGRESS, progress = prog) }
                             },
+                            localSecondaryHost = LocalNetworkUtil.findStrictHotspotIpv4Address() ?: LocalNetworkUtil.findLocalIpv4Address(),
+                            localSecondaryPort = LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT,
                         )
                         if (MultiLaneTransferCoordinator.isHeartbeat(result)) {
+                            continue
+                        }
+                        val pairedInfo = MultiLaneTransferCoordinator.extractPairedPeerInfo(result)
+                        if (pairedInfo != null) {
+                            val peerFpHex = dev.drop.protocol.ChunkHasher.toHex(activeConn.peerFingerprintSha256)
+                            peerTrustPolicy.approvePeer(peerFpHex)
+                            pairedInfo.secondaryHost?.let {
+                                pairedPcWirelessHost = it
+                                pairedPcWirelessPort = pairedInfo.secondaryPort.takeIf { p -> p in 1..65535 }
+                                    ?: LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT
+                            }
+                            _uiState.update {
+                                it.copy(
+                                    connectedPeerName = pairedInfo.deviceName,
+                                    isSessionConnected = true,
+                                )
+                            }
+                            val bondNote = if (pairedPcWirelessHost != null) " · Dual-Pipe ($pairedPcWirelessHost)" else ""
+                            setStatus("Paired with ${pairedInfo.deviceName}$bondNote · Ready for 2-way Extreme Turbo")
                             continue
                         }
                         if (result is TransferResult.Completed) {
@@ -1250,7 +1306,27 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         MultiLaneTransferCoordinator.LaneMedium.WIRELESS
                     }
-                    val bondUsbWithWifi = _uiState.value.extremeTurboEnabled && !primaryIsUsb && isUsbCableConnected()
+                    // Extreme Turbo: if starting over USB-C and we don't have PC's wireless IP yet,
+                    // do a 1.5s pair-exchange over USB-C to auto-discover PC's Wi-Fi/Hotspot IP!
+                    if (_uiState.value.extremeTurboEnabled && primaryIsUsb && pairedPcWirelessHost == null) {
+                        val localWirelessIp = LocalNetworkUtil.findStrictHotspotIpv4Address() ?: LocalNetworkUtil.findLocalIpv4Address()
+                        runCatching {
+                            MultiLaneTransferCoordinator.pairWithPeer(
+                                host = targetHost,
+                                port = peer.port,
+                                localDeviceName = deviceName,
+                                connectTimeoutMs = 1_500,
+                                localSecondaryHost = localWirelessIp,
+                                localSecondaryPort = LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT,
+                            )
+                        }.getOrNull()?.remoteSecondaryHost?.let {
+                            pairedPcWirelessHost = it
+                        }
+                    }
+                    val bondWifiFromUsb = _uiState.value.extremeTurboEnabled && primaryIsUsb && !pairedPcWirelessHost.isNullOrBlank()
+                    val bondUsbFromWifi = _uiState.value.extremeTurboEnabled && !primaryIsUsb && isUsbCableConnected()
+                    val secondaryWifiHost = pairedPcWirelessHost
+                    val secondaryWifiPort = pairedPcWirelessPort
                     val result = try {
                         var attemptRes = multiLane.sendFiles(
                             primaryConnection = activeConn,
@@ -1258,8 +1334,25 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                             files = preparedFiles,
                             primaryMedium = primaryMed,
                             openHelperConnectionForLane = { laneId ->
-                                if (bondUsbWithWifi && laneId == 1) {
-                                    // Extreme Turbo: bond USB-C reverse tunnel alongside 5 GHz Wi-Fi lanes
+                                if (bondWifiFromUsb && laneId >= 2 && secondaryWifiHost != null) {
+                                    // Extreme Turbo (USB primary): Lanes 0-1 over USB-C, Lanes 2-3 over Wi-Fi/Hotspot
+                                    runCatching {
+                                        transport.connect(
+                                            host = secondaryWifiHost,
+                                            port = secondaryWifiPort,
+                                            connectTimeoutMs = 2_500,
+                                            baseSocketFactory = socketFactory,
+                                        ) to MultiLaneTransferCoordinator.LaneMedium.WIRELESS
+                                    }.getOrElse {
+                                        transport.connect(
+                                            host = targetHost,
+                                            port = peer.port,
+                                            connectTimeoutMs = 4_000,
+                                            baseSocketFactory = socketFactory,
+                                        ) to primaryMed
+                                    }
+                                } else if (bondUsbFromWifi && laneId >= 2) {
+                                    // Extreme Turbo (Wi-Fi primary): Lanes 0-1 over Wi-Fi, Lanes 2-3 over USB-C
                                     runCatching {
                                         transport.connect(
                                             host = "127.0.0.1",

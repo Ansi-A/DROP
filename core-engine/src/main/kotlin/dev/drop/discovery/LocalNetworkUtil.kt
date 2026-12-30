@@ -44,6 +44,18 @@ object LocalNetworkUtil {
      */
     fun findHotspotIpv4Address(): String? = selectBestIpv4(enumerateCandidates(), preferHotspot = true)
 
+    /**
+     * Returns an IPv4 address ONLY if an actual hotspot interface (`swlan*`, `ap*`, `softap*`, `wlan1/2`)
+     * is currently up — never falls back to regular client `wlan0`.
+     */
+    fun findStrictHotspotIpv4Address(): String? {
+        val strict = enumerateCandidates().filter { c ->
+            val n = c.name.lowercase()
+            n.startsWith("swlan") || n.startsWith("ap") || n.startsWith("softap") || n == "wlan1" || n == "wlan2"
+        }
+        return selectBestIpv4(strict, preferHotspot = true)
+    }
+
     /** Returns all eligible non-virtual IPv4 candidates ordered from best to worst. */
     fun listReachableIpv4Candidates(preferHotspot: Boolean = false): List<NetworkInterfaceCandidate> =
         rankCandidates(enumerateCandidates(), preferHotspot).map { it.second }

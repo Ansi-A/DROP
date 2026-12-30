@@ -508,7 +508,7 @@ private class DropDesktopFrame : JFrame("DROP") {
             font = Font(Font.SANS_SERIF, Font.BOLD, 20)
             alignmentX = LEFT_ALIGNMENT
         }
-        val sub = JLabel("Bond USB-C + Mobile Hotspot / Wi-Fi / Wi-Fi Direct for dual-pipe speed & automatic failover.").apply {
+        val sub = JLabel("Bond USB-C + Hotspot / Wi-Fi for dual-pipe speed & auto failover.").apply {
             foreground = FG_MUTED
             font = Font(Font.SANS_SERIF, Font.PLAIN, 12)
             alignmentX = LEFT_ALIGNMENT
@@ -573,28 +573,58 @@ private class DropDesktopFrame : JFrame("DROP") {
             controller.extremeTurboEnabled = true
             extremeTurboCheck.isSelected = true
             refreshTurboCapacitiesAsync()
-            val devices = UsbCBridge.detectConnectedDevices()
-            if (devices.isNotEmpty()) {
-                val dev = devices.first()
-                val (ok1, _) = UsbCBridge.enableForwardPcToPhone(serial = dev.serial)
-                val (ok2, _) = UsbCBridge.enableReversePhoneToPc(serial = dev.serial)
-                if (ok1 && ok2) {
-                    val existingWifiHost = controller.connectedPhone?.host?.takeIf { it != "127.0.0.1" }
-                    val session = DesktopTransferController.ConnectedPhoneSession(
-                        deviceName = dev.model.ifBlank { "USB-C Phone" },
-                        host = "127.0.0.1",
-                        port = UsbCBridge.USB_PC_TO_PHONE_PORT,
-                        viaUsbC = true,
-                        tlsProtocol = "TLSv1.3",
-                        secondaryHost = existingWifiHost,
-                        secondaryPort = UsbCBridge.USB_PORT,
-                    )
-                    controller.setPairedPeer(session)
-                    setStatus("Extreme Turbo established with ${session.deviceName} · Ready to Send or Receive")
-                    addSessionLog("⚡ Extreme Turbo dual-link ready with ${session.deviceName}")
+            setStatus("Establishing Extreme Turbo dual-pipe link…")
+            Thread({
+                val devices = UsbCBridge.detectConnectedDevices()
+                if (devices.isNotEmpty()) {
+                    val usbDev = devices.first()
+                    val (ok1, _) = UsbCBridge.enableForwardPcToPhone(serial = usbDev.serial)
+                    val (ok2, _) = UsbCBridge.enableReversePhoneToPc(serial = usbDev.serial)
+                    if (ok1 && ok2) {
+                        val pcWifiIp = dev.drop.discovery.LocalNetworkUtil.findLocalIpv4Address()
+                        val pairRes = runCatching {
+                            dev.drop.app.transfer.MultiLaneTransferCoordinator.pairWithPeer(
+                                host = "127.0.0.1",
+                                port = UsbCBridge.USB_PC_TO_PHONE_PORT,
+                                localDeviceName = controller.deviceName,
+                                connectTimeoutMs = 3_000,
+                                localSecondaryHost = pcWifiIp,
+                                localSecondaryPort = controller.receiverPort,
+                            )
+                        }.getOrNull()
+                        val phoneWifiHost = pairRes?.remoteSecondaryHost
+                            ?: controller.connectedPhone?.secondaryHost
+                            ?: controller.connectedPhone?.host?.takeIf { it != "127.0.0.1" }
+                        val phoneWifiPort = pairRes?.remoteSecondaryPort?.takeIf { it in 1..65535 }
+                            ?: UsbCBridge.USB_PORT
+                        val session = DesktopTransferController.ConnectedPhoneSession(
+                            deviceName = pairRes?.remoteDeviceName ?: usbDev.model.ifBlank { "USB-C Phone" },
+                            host = "127.0.0.1",
+                            port = UsbCBridge.USB_PC_TO_PHONE_PORT,
+                            viaUsbC = true,
+                            tlsProtocol = pairRes?.tlsProtocol ?: "TLSv1.3",
+                            secondaryHost = phoneWifiHost,
+                            secondaryPort = phoneWifiPort,
+                        )
+                        controller.setPairedPeer(session)
+                        SwingUtilities.invokeLater {
+                            val bondNote = if (phoneWifiHost != null) "USB-C + Wireless ($phoneWifiHost) bonded!" else "USB-C ready (connect same Wi-Fi/Hotspot for 2nd pipe)"
+                            setStatus("Extreme Turbo established with ${session.deviceName} · $bondNote")
+                            addSessionLog("⚡ Extreme Turbo established: ${session.deviceName} · $bondNote")
+                        }
+                    } else {
+                        SwingUtilities.invokeLater {
+                            setStatus("USB-C tunnel setup failed — unlock phone and allow USB Debugging")
+                        }
+                    }
+                } else {
+                    SwingUtilities.invokeLater {
+                        setStatus("No USB-C cable found — Wireless pipe ready (scan QR or connect Hotspot)")
+                    }
                 }
-            } else {
-                setStatus("No USB-C cable found — Wireless pipe ready (scan QR or connect Hotspot)")
+            }, "drop-turbo-establish").apply {
+                isDaemon = true
+                start()
             }
         }.apply {
             alignmentX = LEFT_ALIGNMENT

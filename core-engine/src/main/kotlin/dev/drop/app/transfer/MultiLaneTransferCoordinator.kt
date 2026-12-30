@@ -634,6 +634,8 @@ class MultiLaneTransferCoordinator(
         cancelFlag: AtomicBoolean = AtomicBoolean(false),
         onProgress: ((TransferProgress) -> Unit)? = null,
         secondaryServer: TransportServer? = null,
+        localSecondaryHost: String? = null,
+        localSecondaryPort: Int = 0,
     ): TransferResult {
         val startMs = System.currentTimeMillis()
         val openHandles = ConcurrentHashMap<Int, WritableFileHandle>()
@@ -681,15 +683,16 @@ class MultiLaneTransferCoordinator(
                 return TransferResult.Cancelled(HEARTBEAT_RESULT_REASON)
             }
 
-            // Instant 2-way QR pairing handshake (no dummy file needed to unlock PC -> Phone sending)
+            // Instant 2-way QR / Extreme Turbo pairing handshake (also exchanges live wireless IP for dual-pipe bonding)
             if (peerHello.deviceName.startsWith(PAIR_PREFIX)) {
-                val pairedName = peerHello.deviceName.removePrefix(PAIR_PREFIX).ifBlank { "DROP Peer" }
+                val rawPeer = peerHello.deviceName.removePrefix(PAIR_PREFIX).ifBlank { "DROP Peer" }
+                val ackPayload = encodePairPayload(localDeviceName, localSecondaryHost, localSecondaryPort)
                 FrameCodec.writeFrame(
                     output0,
-                    DropFrame.Hello(deviceName = "$PAIR_ACK_PREFIX$localDeviceName", capabilities = localCaps),
+                    DropFrame.Hello(deviceName = "$PAIR_ACK_PREFIX$ackPayload", capabilities = localCaps),
                     flush = true,
                 )
-                return TransferResult.Cancelled("$PAIR_RESULT_PREFIX$pairedName")
+                return TransferResult.Cancelled("$PAIR_RESULT_PREFIX$rawPeer")
             }
 
             cancelWatcher = Thread(
@@ -1212,21 +1215,51 @@ class MultiLaneTransferCoordinator(
             val tlsProtocol: String,
             val sasNumeric: String = "",
             val sasWords: String = "",
+            val remoteSecondaryHost: String? = null,
+            val remoteSecondaryPort: Int = 0,
         )
+
+        data class PairedPeerInfo(
+            val deviceName: String,
+            val secondaryHost: String? = null,
+            val secondaryPort: Int = 0,
+        )
+
+        private fun encodePairPayload(name: String, secondaryHost: String?, secondaryPort: Int): String {
+            val cleanName = name.replace("|", " ").ifBlank { "DROP Peer" }
+            val host = secondaryHost?.trim()?.takeIf { it.isNotEmpty() && it != "127.0.0.1" }
+            return if (host != null && secondaryPort in 1..65535) {
+                "$cleanName|$host|$secondaryPort"
+            } else {
+                cleanName
+            }
+        }
+
+        private fun decodePairPayload(raw: String, fallbackName: String): PairedPeerInfo {
+            val parts = raw.split("|")
+            val name = parts.getOrNull(0)?.trim()?.ifBlank { fallbackName } ?: fallbackName
+            val host = parts.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() && it != "127.0.0.1" }
+            val port = parts.getOrNull(2)?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
+            return PairedPeerInfo(deviceName = name, secondaryHost = host, secondaryPort = port)
+        }
 
         fun isHeartbeat(result: TransferResult): Boolean =
             result is TransferResult.Cancelled && result.reason == HEARTBEAT_RESULT_REASON
 
-        fun extractPairedPeerName(result: TransferResult): String? =
+        fun extractPairedPeerInfo(result: TransferResult): PairedPeerInfo? =
             if (result is TransferResult.Cancelled && result.reason.startsWith(PAIR_RESULT_PREFIX)) {
-                result.reason.removePrefix(PAIR_RESULT_PREFIX).ifBlank { "DROP Peer" }
+                decodePairPayload(result.reason.removePrefix(PAIR_RESULT_PREFIX), "DROP Peer")
             } else {
                 null
             }
 
+        fun extractPairedPeerName(result: TransferResult): String? =
+            extractPairedPeerInfo(result)?.deviceName
+
         /**
-         * Performs an encrypted 2-way QR pairing handshake without sending any dummy file.
-         * Verifies [expectedFingerprintPrefix] if present to prevent MITM.
+         * Performs an encrypted 2-way QR / Extreme Turbo pairing handshake without sending any dummy file.
+         * Verifies [expectedFingerprintPrefix] if present to prevent MITM, and optionally exchanges
+         * each peer's live wireless IP:port so USB-C + Wi-Fi/Hotspot dual-pipe bonding works automatically.
          */
         fun pairWithPeer(
             host: String,
@@ -1235,6 +1268,8 @@ class MultiLaneTransferCoordinator(
             expectedFingerprintPrefix: String = "",
             connectTimeoutMs: Int = 5_000,
             baseSocketFactory: javax.net.SocketFactory? = null,
+            localSecondaryHost: String? = null,
+            localSecondaryPort: Int = 0,
         ): PairHandshakeResult {
             val transport = dev.drop.transport.TcpTlsTransport(requireTls13 = false)
             return transport.connect(
@@ -1250,18 +1285,22 @@ class MultiLaneTransferCoordinator(
                 }
                 val out = DataOutputStream(BufferedOutputStream(conn.outputStream, 1024))
                 val inp = DataInputStream(BufferedInputStream(conn.inputStream, 1024))
-                FrameCodec.writeFrame(out, DropFrame.Hello(deviceName = "$PAIR_PREFIX$localDeviceName", capabilities = 0), flush = true)
+                val payload = encodePairPayload(localDeviceName, localSecondaryHost, localSecondaryPort)
+                FrameCodec.writeFrame(out, DropFrame.Hello(deviceName = "$PAIR_PREFIX$payload", capabilities = 0), flush = true)
                 val reply = FrameCodec.readFrame(inp) as? DropFrame.Hello
                     ?: throw java.io.IOException("Peer did not acknowledge pairing handshake")
                 if (!reply.deviceName.startsWith(PAIR_ACK_PREFIX)) {
                     throw java.io.IOException("Unexpected pairing response from peer")
                 }
+                val remoteInfo = decodePairPayload(reply.deviceName.removePrefix(PAIR_ACK_PREFIX), "DROP Desktop")
                 PairHandshakeResult(
-                    remoteDeviceName = reply.deviceName.removePrefix(PAIR_ACK_PREFIX).ifBlank { "DROP Desktop" },
+                    remoteDeviceName = remoteInfo.deviceName,
                     remoteFingerprintHex = ChunkHasher.toHex(conn.peerFingerprintSha256),
                     tlsProtocol = conn.tlsProtocol,
                     sasNumeric = conn.sasCode.numeric,
                     sasWords = conn.sasCode.formattedWords,
+                    remoteSecondaryHost = remoteInfo.secondaryHost,
+                    remoteSecondaryPort = remoteInfo.secondaryPort,
                 )
             }
         }
