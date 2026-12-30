@@ -623,4 +623,108 @@ class BattleChaosTest {
         }
         return md.digest()
     }
+
+    @Test
+    fun `Scenario 7 - Extreme Turbo dual-interface bonding (USB + Wi-Fi) with mid-transfer USB unplug failover and exact SHA-256`() {
+        val dir = Files.createTempDirectory("drop-battle-extreme-turbo").toFile()
+        val srcFile = File(dir, "extreme_turbo_movie.bin")
+        val totalSize = 16 * 1024 * 1024 // 16 MiB (64 chunks of 256 KiB)
+        val rng = Random(20261230L)
+        val buf = ByteArray(1024 * 1024)
+        srcFile.outputStream().use { out ->
+            repeat(totalSize / buf.size) {
+                rng.nextBytes(buf)
+                out.write(buf)
+            }
+        }
+        val expectedSha = sha256File(srcFile)
+        val recvDir = File(dir, "recv").apply { mkdirs() }
+        val cfg = TransferConfig(chunkSizeBytes = 256 * 1024)
+        val spec = OutgoingFileSpec(srcFile.name, srcFile.length()) { LocalReadableHandle(srcFile) }
+
+        // Single receiver TLS identity bound to TWO endpoints (simulating USB-C + 5 GHz Wi-Fi)
+        val receiverTransport = TcpTlsTransport(requireTls13 = true)
+        val senderTransport = TcpTlsTransport(requireTls13 = true)
+        val ex = Executors.newCachedThreadPool()
+
+        try {
+            receiverTransport.bindServer(0).use { usbServer ->
+                receiverTransport.bindServer(0).use { wifiServer ->
+                    val recvFuture = ex.submit<TransferResult> {
+                        usbServer.accept().use { primaryUsbConn ->
+                            var tidHex = ""
+                            MultiLaneTransferCoordinator(cfg, maxLanes = 4, minChunksForMultiLane = 4).receiveFiles(
+                                server = usbServer,
+                                secondaryServer = wifiServer,
+                                primaryConnection = primaryUsbConn,
+                                localDeviceName = "TurboRecv",
+                                openTarget = { entry ->
+                                    val pf = SafeFileNaming.resolvePartFile(recvDir, tidHex, entry.fileIndex, entry.relativePath)
+                                    pf.absolutePath to LocalWritableHandle(
+                                        file = pf,
+                                        expectedSizeBytes = entry.sizeBytes,
+                                        allowedParentDir = recvDir,
+                                        publishTargetResolver = { SafeFileNaming.resolveTargetFile(recvDir, entry.relativePath, false) },
+                                    )
+                                },
+                                onApprovalRequired = { _, _, m ->
+                                    tidHex = ChunkHasher.toHex(m.transferId)
+                                    true
+                                },
+                            )
+                        }
+                    }
+
+                    val usbHelperConns = java.util.Collections.synchronizedList(mutableListOf<dev.drop.transport.TransportConnection>())
+                    val sawDualBonded = AtomicBoolean(false)
+                    val sawBothPipesActive = AtomicBoolean(false)
+                    val usbUnplugged = AtomicBoolean(false)
+
+                    val sendRes = senderTransport.connect("127.0.0.1", usbServer.port).use { primaryUsbConn ->
+                        MultiLaneTransferCoordinator(cfg, maxLanes = 4, minChunksForMultiLane = 4).sendFiles(
+                            primaryConnection = primaryUsbConn,
+                            localDeviceName = "TurboSend",
+                            files = listOf(spec),
+                            primaryMedium = MultiLaneTransferCoordinator.LaneMedium.WIRED,
+                            openHelperConnectionForLane = { laneId ->
+                                if (laneId == 1) {
+                                    // Lane 1 over USB-C (WIRED)
+                                    val c = senderTransport.connect("127.0.0.1", usbServer.port)
+                                    usbHelperConns += c
+                                    c to MultiLaneTransferCoordinator.LaneMedium.WIRED
+                                } else {
+                                    // Lanes 2-3 over 5 GHz Wi-Fi (WIRELESS)
+                                    senderTransport.connect("127.0.0.1", wifiServer.port) to MultiLaneTransferCoordinator.LaneMedium.WIRELESS
+                                }
+                            },
+                            onProgress = { prog ->
+                                if (prog.isDualBonded) sawDualBonded.set(true)
+                                if (prog.wiredBytesPerSec > 0L && prog.wirelessBytesPerSec > 0L) {
+                                    sawBothPipesActive.set(true)
+                                }
+                                // Violently unplug USB-C (kill Lane 0 + Lane 1!) at 35% progress
+                                if (prog.fraction >= 0.35f && usbUnplugged.compareAndSet(false, true)) {
+                                    runCatching { primaryUsbConn.close() }
+                                    synchronized(usbHelperConns) { usbHelperConns.toList() }.forEach { runCatching { it.close() } }
+                                }
+                            },
+                        )
+                    }
+
+                    val recvRes = recvFuture.get(30, TimeUnit.SECONDS)
+                    assertTrue(sawDualBonded.get(), "Expected isDualBonded == true")
+                    assertTrue(sawBothPipesActive.get(), "Expected BOTH USB (wired) and Wi-Fi (wireless) lanes to carry data")
+                    assertTrue(usbUnplugged.get(), "Expected simulated USB unplug to fire mid-transfer")
+                    assertTrue(sendRes is TransferResult.Completed, "Sender must survive USB unplug via Wi-Fi failover, got $sendRes")
+                    assertTrue(recvRes is TransferResult.Completed, "Receiver must survive USB unplug via Wi-Fi failover, got $recvRes")
+                    val published = File(recvDir, srcFile.name)
+                    assertTrue(published.isFile, "Final file must be atomically published")
+                    assertEquals(srcFile.length(), published.length())
+                    assertArrayEquals(expectedSha, sha256File(published), "Final SHA-256 must match source byte-for-byte after USB unplug failover")
+                }
+            }
+        } finally {
+            ex.shutdownNow()
+        }
+    }
 }

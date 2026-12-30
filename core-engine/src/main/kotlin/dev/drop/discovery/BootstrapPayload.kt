@@ -17,6 +17,8 @@ data class BootstrapPayload(
     val fingerprintPrefix: String = "",
     val hotspotSsid: String = "",
     val hotspotPassword: String = "",
+    val secondaryHost: String = "",
+    val secondaryPort: Int = 0,
 ) {
     init {
         require(host.isNotBlank()) { "host must not be blank" }
@@ -34,6 +36,10 @@ data class BootstrapPayload(
         }
         if (hotspotPassword.isNotBlank()) {
             sb.append("&k=").append(URLEncoder.encode(hotspotPassword, StandardCharsets.UTF_8.name()))
+        }
+        if (secondaryHost.isNotBlank() && secondaryPort in 1..65535) {
+            sb.append("&h2=").append(URLEncoder.encode(secondaryHost, StandardCharsets.UTF_8.name()))
+            sb.append("&p2=").append(secondaryPort)
         }
         return sb.toString()
     }
@@ -75,7 +81,9 @@ data class BootstrapPayload(
                 if (fp.isNotEmpty() && !fp.matches(Regex("[0-9a-f]{4,64}"))) return null
                 val ssid = params["w"]?.trim().orEmpty()
                 val pass = params["k"]?.trim().orEmpty()
-                return BootstrapPayload(host, port, name, fp, ssid, pass)
+                val h2 = params["h2"]?.trim().orEmpty()
+                val p2 = params["p2"]?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
+                return BootstrapPayload(host, port, name, fp, ssid, pass, h2, if (h2.isNotBlank()) p2 else 0)
             }
 
             // Fallback: accept direct "host:port" manual entry

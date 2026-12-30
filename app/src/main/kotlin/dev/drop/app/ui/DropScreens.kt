@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -114,6 +115,11 @@ fun DropAppRoot(
     onProceedToDiscovery: () -> Unit,
     onStartInstantHotspot: () -> Unit,
     onToggleAutoAccept: () -> Unit,
+    onToggleExtremeTurbo: () -> Unit = {},
+    onOpenExtremeTurbo: () -> Unit = {},
+    onEstablishExtremeTurbo: () -> Unit = {},
+    onExtremeTurboSend: () -> Unit = {},
+    onExtremeTurboReceive: () -> Unit = {},
     onOpenQrScanner: () -> Unit,
     onCloseQrScanner: () -> Unit,
     onSelectPeer: (DiscoveredPeer) -> Unit,
@@ -238,6 +244,8 @@ fun DropAppRoot(
                             onOpenPcTransfer = { showPcSheet = true },
                             onStartWebDrop = onStartWebDrop,
                             onToggleAutoAccept = onToggleAutoAccept,
+                            onToggleExtremeTurbo = onToggleExtremeTurbo,
+                            onOpenExtremeTurbo = onOpenExtremeTurbo,
                             onOpenPrivacyInfo = { showPrivacySheet = true },
                             benchmarkSlot = benchmarkSlot,
                         )
@@ -303,6 +311,14 @@ fun DropAppRoot(
                             onAddFiles = onPickFiles,
                             onOpenReceived = onOpenReceived,
                             onStop = onStopWebDrop,
+                        )
+
+                        DropScreen.EXTREME_TURBO -> ExtremeTurboScreen(
+                            state = state,
+                            onEstablish = onEstablishExtremeTurbo,
+                            onSend = onExtremeTurboSend,
+                            onReceive = onExtremeTurboReceive,
+                            onBack = onReturnHome,
                         )
                     }
                 }
@@ -584,6 +600,8 @@ private fun HomeScreen(
     onOpenPcTransfer: () -> Unit,
     onStartWebDrop: () -> Unit,
     onToggleAutoAccept: () -> Unit,
+    onToggleExtremeTurbo: () -> Unit,
+    onOpenExtremeTurbo: () -> Unit,
     onOpenPrivacyInfo: () -> Unit,
     benchmarkSlot: (@Composable () -> Unit)?,
 ) {
@@ -837,6 +855,48 @@ private fun HomeScreen(
                     androidx.compose.material3.Switch(
                         checked = state.autoAcceptIncoming,
                         onCheckedChange = { onToggleAutoAccept() },
+                    )
+                }
+            }
+
+            // Circular Animated EXTREME TURBO DROP Entry Card (USB-C + Hotspot / Wi-Fi / Wi-Fi Direct)
+            Surface(
+                onClick = onOpenExtremeTurbo,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onBackground),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    TurboPulseRing(
+                        active = true,
+                        modifier = Modifier.size(44.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "EXTREME TURBO DROP",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.4.sp,
+                        )
+                        Text(
+                            text = "Bond USB-C + Hotspot / Wi-Fi / Direct · Dual-pipe speed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = "OPEN >",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
                     )
                 }
             }
@@ -1327,6 +1387,11 @@ private fun DiscoveryScreen(
     state: DropUiState,
     onStartInstantHotspot: () -> Unit,
     onToggleAutoAccept: () -> Unit,
+    onToggleExtremeTurbo: () -> Unit = {},
+    onOpenExtremeTurbo: () -> Unit = {},
+    onEstablishExtremeTurbo: () -> Unit = {},
+    onExtremeTurboSend: () -> Unit = {},
+    onExtremeTurboReceive: () -> Unit = {},
     onOpenQrScanner: () -> Unit,
     onCloseQrScanner: () -> Unit,
     onSelectPeer: (DiscoveredPeer) -> Unit,
@@ -1897,6 +1962,22 @@ private fun TransferProgressScreen(
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                     )
+                }
+                if (prog.isDualBonded) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onBackground),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "EXTREME TURBO · USB ${Formatters.formatSpeed(prog.wiredBytesPerSec)} + Wi-Fi ${Formatters.formatSpeed(prog.wirelessBytesPerSec)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
                 if (state.linkSummary.isNotBlank()) {
                     Card(
@@ -2587,6 +2668,217 @@ private fun WebDropScreen(
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("STOP")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TurboPulseRing(
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "turbo-pulse")
+    val pulse by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(1400),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
+        ),
+        label = "turbo-ring-radius",
+    )
+    val ringColor = MaterialTheme.colorScheme.onBackground
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val maxR = (minOf(size.width, size.height) / 2f) - 2f
+        drawCircle(
+            color = ringColor.copy(alpha = 0.28f),
+            radius = maxR,
+            center = androidx.compose.ui.geometry.Offset(cx, cy),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f),
+        )
+        if (active) {
+            drawCircle(
+                color = ringColor.copy(alpha = (1f - pulse) * 0.9f),
+                radius = maxR * pulse,
+                center = androidx.compose.ui.geometry.Offset(cx, cy),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f),
+            )
+            val pulse2 = (pulse + 0.5f) % 1f
+            drawCircle(
+                color = ringColor.copy(alpha = (1f - pulse2) * 0.7f),
+                radius = maxR * pulse2,
+                center = androidx.compose.ui.geometry.Offset(cx, cy),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f),
+            )
+        }
+        drawCircle(
+            color = ringColor,
+            radius = maxR * 0.26f,
+            center = androidx.compose.ui.geometry.Offset(cx, cy),
+        )
+    }
+}
+
+@Composable
+private fun ExtremeTurboScreen(
+    state: DropUiState,
+    onEstablish: () -> Unit,
+    onSend: () -> Unit,
+    onReceive: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val usbMBs = state.turboUsbCapacityMbps / 8
+    val wifiMBs = state.turboWifiCapacityMbps / 8
+    val combinedMBs = usbMBs + wifiMBs
+    val bothReady = state.turboUsbReady && state.turboWifiReady
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ScreenHeader(title = "EXTREME TURBO DROP", onBack = onBack)
+
+            // Circular Animated Combined Capacity Dial
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(164.dp),
+            ) {
+                TurboPulseRing(
+                    active = state.turboUsbReady || state.turboWifiReady,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (combinedMBs > 0) "~$combinedMBs MB/s" else "0 MB/s",
+                        fontSize = 22.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Black,
+                    )
+                    Text(
+                        text = if (bothReady) "DUAL-PIPE BONDED" else "COMBINED CAP",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Independent Tunnel Capacity Readout (Pipe 1 USB + Pipe 2 Hotspot/Wi-Fi/Direct)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, if (state.turboUsbReady) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "TUNNEL 1 · USB-C",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = if (state.turboUsbReady) "~$usbMBs MB/s" else "OFFLINE",
+                            fontSize = 18.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Black,
+                        )
+                        Text(
+                            text = if (state.turboUsbReady) "Cable Ready" else "Plug in USB-C",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, if (state.turboWifiReady) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "TUNNEL 2 · WIRELESS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = if (state.turboWifiReady) "~$wifiMBs MB/s" else "OFFLINE",
+                            fontSize = 18.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Black,
+                        )
+                        Text(
+                            text = state.turboWifiLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Works with USB-C + Mobile Hotspot, Wi-Fi Direct, OR same Wi-Fi. If one tunnel drops mid-transfer, the other finishes automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = onEstablish,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Text("ESTABLISH / REFRESH TUNNELS", fontWeight = FontWeight.Bold)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = onSend,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp),
+                ) {
+                    Text("SEND", fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
+                }
+                OutlinedButton(
+                    onClick = onReceive,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(54.dp),
+                ) {
+                    Text("RECEIVE", fontWeight = FontWeight.Black, letterSpacing = 1.5.sp)
                 }
             }
         }

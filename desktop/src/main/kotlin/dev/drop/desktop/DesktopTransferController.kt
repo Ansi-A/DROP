@@ -56,10 +56,15 @@ class DesktopTransferController(
         val port: Int = UsbCBridge.USB_PORT,
         val viaUsbC: Boolean,
         val tlsProtocol: String,
+        val secondaryHost: String? = null,
+        val secondaryPort: Int = 0,
     )
 
     @Volatile
     var autoAcceptIncoming: Boolean = false
+
+    @Volatile
+    var extremeTurboEnabled: Boolean = false
 
     @Volatile
     var connectedPhone: ConnectedPhoneSession? = null
@@ -372,6 +377,24 @@ class DesktopTransferController(
                         config = TransferConfig(chunkSizeBytes = 2 * 1024 * 1024),
                         maxLanes = 4,
                     )
+                    val session = connectedPhone
+                    val bondSecondaryHost = if (extremeTurboEnabled) {
+                        session?.secondaryHost?.takeIf { it.isNotBlank() }
+                    } else null
+                    val bondSecondaryPort = if (bondSecondaryHost != null) {
+                        session?.secondaryPort?.takeIf { it in 1..65535 } ?: UsbCBridge.USB_PORT
+                    } else 0
+                    val primaryMed = if (viaUsbC) {
+                        MultiLaneTransferCoordinator.LaneMedium.WIRED
+                    } else {
+                        MultiLaneTransferCoordinator.LaneMedium.WIRELESS
+                    }
+                    val secondaryMed = if (viaUsbC) {
+                        MultiLaneTransferCoordinator.LaneMedium.WIRELESS
+                    } else {
+                        MultiLaneTransferCoordinator.LaneMedium.WIRED
+                    }
+
                     // Self-healing auto-reconnect & resume (up to 3 attempts on transient network drops)
                     val maxAttempts = 3
                     val backoffsMs = longArrayOf(1_500L, 3_000L, 5_000L)
@@ -392,10 +415,23 @@ class DesktopTransferController(
                                     primaryConnection = conn,
                                     localDeviceName = deviceName,
                                     files = specs,
-                                    openHelperConnection = { transport.connect(host, port, connectTimeoutMs = 4_000) },
+                                    primaryMedium = primaryMed,
+                                    openHelperConnectionForLane = { laneId ->
+                                        // Extreme Turbo: Lanes 0-1 on primary, Lanes 2-3 on secondary (with clean fallback)
+                                        if (bondSecondaryHost != null && laneId >= 2) {
+                                            runCatching {
+                                                transport.connect(bondSecondaryHost, bondSecondaryPort, connectTimeoutMs = 3_000) to secondaryMed
+                                            }.getOrElse {
+                                                transport.connect(host, port, connectTimeoutMs = 4_000) to primaryMed
+                                            }
+                                        } else {
+                                            transport.connect(host, port, connectTimeoutMs = 4_000) to primaryMed
+                                        }
+                                    },
                                     cancelFlag = cancelFlag,
                                     onLanesActivated = { lanes ->
-                                        onStatus("Streaming on $lanes parallel ${conn.tlsProtocol} lanes (${if (viaUsbC) "USB-C" else host})")
+                                        val modeTag = if (bondSecondaryHost != null) "EXTREME TURBO (USB + Wi-Fi)" else if (viaUsbC) "USB-C" else host
+                                        onStatus("Streaming on $lanes parallel ${conn.tlsProtocol} lanes ($modeTag)")
                                     },
                                     onProgress = onProgress,
                                 )

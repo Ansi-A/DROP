@@ -87,12 +87,27 @@ private class DropDesktopFrame : JFrame("DROP") {
             "</body></html>",
     )
 
-    // 4 Separate Vertical Sidebar Mode Buttons
+    // 5 Separate Vertical Sidebar Mode Buttons
     private lateinit var wirelessTabBtn: JButton
     private lateinit var usbTabBtn: JButton
     private lateinit var pcTabBtn: JButton
     private lateinit var webDropTabBtn: JButton
+    private lateinit var turboTabBtn: JButton
     private val webDropLogModel = DefaultListModel<String>()
+    private val turboUsbCapLabel = JLabel("OFFLINE · 0 MB/s").apply {
+        foreground = FG_MUTED
+        font = Font(Font.MONOSPACED, Font.BOLD, 14)
+    }
+    private val turboWifiCapLabel = JLabel("OFFLINE · 0 MB/s").apply {
+        foreground = FG_MUTED
+        font = Font(Font.MONOSPACED, Font.BOLD, 14)
+    }
+    private val turboCombinedCapLabel = JLabel("~0 MB/s COMBINED").apply {
+        foreground = FG_WHITE
+        font = Font(Font.MONOSPACED, Font.BOLD, 18)
+        alignmentX = CENTER_ALIGNMENT
+    }
+    private val turboRingPanel = TurboRingSwingPanel()
 
     private var lastEndpointHost: String = "127.0.0.1"
     private var lastEndpointPort: Int = 0
@@ -130,6 +145,21 @@ private class DropDesktopFrame : JFrame("DROP") {
         isFocusPainted = false
         alignmentX = LEFT_ALIGNMENT
         toolTipText = "Automatically accept incoming files without a confirmation popup"
+    }
+    private val extremeTurboCheck = JCheckBox("Extreme Turbo (USB+5G)").apply {
+        background = SURFACE
+        foreground = FG_WHITE
+        font = Font(Font.SANS_SERIF, Font.BOLD, 11)
+        isFocusPainted = false
+        alignmentX = LEFT_ALIGNMENT
+        toolTipText = "Bond USB-C and 5 GHz Wi-Fi simultaneously for dual-pipe speed & unplug failover"
+        addActionListener {
+            controller.extremeTurboEnabled = isSelected
+            setStatus(
+                if (isSelected) "Extreme Turbo ON · Bonds USB-C + 5 GHz Wi-Fi when both links are active"
+                else "Extreme Turbo OFF · Standard adaptive multi-lane mode",
+            )
+        }
     }
 
     // Unified 2-Way Connected Session panel
@@ -220,6 +250,7 @@ private class DropDesktopFrame : JFrame("DROP") {
         cardHost.add(wrapCenteredStage(buildUsbPanel()), "USB")
         cardHost.add(wrapCenteredStage(buildPcToPcPanel()), "PC")
         cardHost.add(wrapCenteredStage(buildWebDropPanel()), "WEBDROP")
+        cardHost.add(wrapCenteredStage(buildExtremeTurboPanel()), "TURBO")
         cardHost.add(wrapCenteredStage(buildProgressPanel()), "PROGRESS")
 
         val rightStage = JPanel(BorderLayout()).apply {
@@ -345,6 +376,14 @@ private class DropDesktopFrame : JFrame("DROP") {
             setActiveMode(3)
             cardLayout.show(cardHost, "WEBDROP")
         }
+        turboTabBtn = sidebarModeButton("EXTREME TURBO", "USB-C + Hotspot / Wi-Fi") {
+            onUsbTab = false
+            controller.extremeTurboEnabled = true
+            extremeTurboCheck.isSelected = true
+            refreshTurboCapacitiesAsync()
+            setActiveMode(4)
+            cardLayout.show(cardHost, "TURBO")
+        }
 
         // Sidebar Footer: Network + Auto-Accept + Receive Folder + About (all visible on 720p/768p+)
         val netCard = JPanel().apply {
@@ -375,15 +414,18 @@ private class DropDesktopFrame : JFrame("DROP") {
         netCard.add(Box.createVerticalStrut(5))
         netCard.add(wifiBtn)
 
-        val autoAcceptCard = JPanel(BorderLayout()).apply {
+        val autoAcceptCard = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
             background = SURFACE
             border = BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(BORDER_COL, 1),
                 BorderFactory.createEmptyBorder(6, 8, 6, 8),
             )
             alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(212, 36)
-            add(autoAcceptCheck, BorderLayout.CENTER)
+            maximumSize = Dimension(212, 66)
+            add(autoAcceptCheck)
+            add(Box.createVerticalStrut(4))
+            add(extremeTurboCheck)
         }
 
         val folderBtn = outlineButton("OPEN DOWNLOADS/DROP") {
@@ -420,7 +462,9 @@ private class DropDesktopFrame : JFrame("DROP") {
         sidebar.add(pcTabBtn)
         sidebar.add(Box.createVerticalStrut(6))
         sidebar.add(webDropTabBtn)
-        sidebar.add(Box.createVerticalStrut(18))
+        sidebar.add(Box.createVerticalStrut(6))
+        sidebar.add(turboTabBtn)
+        sidebar.add(Box.createVerticalStrut(14))
         sidebar.add(netCard)
         sidebar.add(Box.createVerticalStrut(6))
         sidebar.add(autoAcceptCard)
@@ -450,6 +494,181 @@ private class DropDesktopFrame : JFrame("DROP") {
         if (modeIdx == 1) styleAsPrimary(usbTabBtn) else styleAsOutline(usbTabBtn)
         if (modeIdx == 2) styleAsPrimary(pcTabBtn) else styleAsOutline(pcTabBtn)
         if (modeIdx == 3) styleAsPrimary(webDropTabBtn) else styleAsOutline(webDropTabBtn)
+        if (modeIdx == 4) styleAsPrimary(turboTabBtn) else styleAsOutline(turboTabBtn)
+    }
+
+    /** Dedicated EXTREME TURBO DROP screen with circular animated ring & independent + combined tunnel capacities. */
+    private fun buildExtremeTurboPanel(): JPanel {
+        val panel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = BG_BLACK
+        }
+        val heading = JLabel("EXTREME TURBO DROP").apply {
+            foreground = FG_WHITE
+            font = Font(Font.SANS_SERIF, Font.BOLD, 20)
+            alignmentX = LEFT_ALIGNMENT
+        }
+        val sub = JLabel("Bond USB-C + Mobile Hotspot / Wi-Fi / Wi-Fi Direct for dual-pipe speed & automatic failover.").apply {
+            foreground = FG_MUTED
+            font = Font(Font.SANS_SERIF, Font.PLAIN, 12)
+            alignmentX = LEFT_ALIGNMENT
+        }
+
+        val ringCard = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(FG_WHITE, 1),
+                BorderFactory.createEmptyBorder(18, 18, 18, 18),
+            )
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(560, 230)
+        }
+        turboRingPanel.apply {
+            preferredSize = Dimension(120, 120)
+            maximumSize = Dimension(120, 120)
+            alignmentX = CENTER_ALIGNMENT
+        }
+        ringCard.add(turboRingPanel)
+        ringCard.add(Box.createVerticalStrut(10))
+        ringCard.add(turboCombinedCapLabel)
+
+        val tunnelsRow = JPanel(GridLayout(1, 2, 12, 0)).apply {
+            background = BG_BLACK
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(560, 96)
+        }
+        val usbCard = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER_COL, 1),
+                BorderFactory.createEmptyBorder(12, 14, 12, 14),
+            )
+            add(JLabel("TUNNEL 1 · USB-C CABLE").apply {
+                foreground = FG_MUTED
+                font = Font(Font.MONOSPACED, Font.BOLD, 10)
+            })
+            add(Box.createVerticalStrut(6))
+            add(turboUsbCapLabel)
+        }
+        val wifiCard = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            background = SURFACE
+            border = BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(BORDER_COL, 1),
+                BorderFactory.createEmptyBorder(12, 14, 12, 14),
+            )
+            add(JLabel("TUNNEL 2 · HOTSPOT / WI-FI").apply {
+                foreground = FG_MUTED
+                font = Font(Font.MONOSPACED, Font.BOLD, 10)
+            })
+            add(Box.createVerticalStrut(6))
+            add(turboWifiCapLabel)
+        }
+        tunnelsRow.add(usbCard)
+        tunnelsRow.add(wifiCard)
+
+        val establishBtn = primaryButton("ESTABLISH DUAL-PIPE LINK") {
+            controller.extremeTurboEnabled = true
+            extremeTurboCheck.isSelected = true
+            refreshTurboCapacitiesAsync()
+            val devices = UsbCBridge.detectConnectedDevices()
+            if (devices.isNotEmpty()) {
+                val dev = devices.first()
+                val (ok1, _) = UsbCBridge.enableForwardPcToPhone(serial = dev.serial)
+                val (ok2, _) = UsbCBridge.enableReversePhoneToPc(serial = dev.serial)
+                if (ok1 && ok2) {
+                    val existingWifiHost = controller.connectedPhone?.host?.takeIf { it != "127.0.0.1" }
+                    val session = DesktopTransferController.ConnectedPhoneSession(
+                        deviceName = dev.model.ifBlank { "USB-C Phone" },
+                        host = "127.0.0.1",
+                        port = UsbCBridge.USB_PC_TO_PHONE_PORT,
+                        viaUsbC = true,
+                        tlsProtocol = "TLSv1.3",
+                        secondaryHost = existingWifiHost,
+                        secondaryPort = UsbCBridge.USB_PORT,
+                    )
+                    controller.setPairedPeer(session)
+                    setStatus("Extreme Turbo established with ${session.deviceName} · Ready to Send or Receive")
+                    addSessionLog("⚡ Extreme Turbo dual-link ready with ${session.deviceName}")
+                }
+            } else {
+                setStatus("No USB-C cable found — Wireless pipe ready (scan QR or connect Hotspot)")
+            }
+        }.apply {
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(560, 44)
+        }
+
+        val actionRow = JPanel(GridLayout(1, 2, 10, 0)).apply {
+            background = BG_BLACK
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(560, 44)
+        }
+        actionRow.add(primaryButton("SEND (EXTREME TURBO)") {
+            controller.extremeTurboEnabled = true
+            extremeTurboCheck.isSelected = true
+            if (controller.connectedPhone == null) {
+                showActionableError("Click 'ESTABLISH DUAL-PIPE LINK' (or scan QR) first before sending.", isUsbC = false)
+            } else {
+                pickAndSendToConnectedPhone()
+            }
+        })
+        actionRow.add(outlineButton("RECEIVE (EXTREME TURBO)") {
+            controller.extremeTurboEnabled = true
+            extremeTurboCheck.isSelected = true
+            showWirelessView()
+            setStatus("Extreme Turbo Receiver active — accepting USB-C + Wi-Fi/Hotspot lanes simultaneously")
+        })
+
+        panel.add(heading)
+        panel.add(Box.createVerticalStrut(6))
+        panel.add(sub)
+        panel.add(Box.createVerticalStrut(14))
+        panel.add(ringCard)
+        panel.add(Box.createVerticalStrut(12))
+        panel.add(tunnelsRow)
+        panel.add(Box.createVerticalStrut(14))
+        panel.add(establishBtn)
+        panel.add(Box.createVerticalStrut(8))
+        panel.add(actionRow)
+        return panel
+    }
+
+    private fun refreshTurboCapacitiesAsync() {
+        Thread(
+            {
+                val devices = UsbCBridge.detectConnectedDevices()
+                val usbReady = devices.isNotEmpty()
+                val usbMBs = if (usbReady) 30 else 0
+                val snap = DesktopNetworkInspector.inspect()
+                val wifiReady = !snap.isOffline && !snap.ip.isNullOrBlank()
+                val wifiMBs = when {
+                    !wifiReady -> 0
+                    snap.speedMbps != null && snap.speedMbps > 0 -> ((snap.speedMbps * 0.6) / 8.0).toInt().coerceAtLeast(8)
+                    snap.bandLabel.contains("5 GHz") || snap.bandLabel.contains("6 GHz") -> 40
+                    else -> 15
+                }
+                val combined = usbMBs + wifiMBs
+                SwingUtilities.invokeLater {
+                    turboUsbCapLabel.text = if (usbReady) "~$usbMBs MB/s (${devices.first().model})" else "OFFLINE · 0 MB/s"
+                    turboUsbCapLabel.foreground = if (usbReady) FG_WHITE else FG_MUTED
+                    turboWifiCapLabel.text = if (wifiReady) "~$wifiMBs MB/s (${snap.bandLabel.ifBlank { "Wi-Fi" }})" else "OFFLINE · 0 MB/s"
+                    turboWifiCapLabel.foreground = if (wifiReady) FG_WHITE else FG_MUTED
+                    turboCombinedCapLabel.text = if (usbReady && wifiReady) {
+                        "~$combined MB/s COMBINED (DUAL-PIPE)"
+                    } else {
+                        "~$combined MB/s AVAILABLE"
+                    }
+                    turboRingPanel.active = usbReady || wifiReady
+                }
+            },
+            "drop-turbo-capacity-probe",
+        ).apply {
+            isDaemon = true
+            start()
+        }
     }
 
     private fun setActiveTab(wireless: Boolean) {
@@ -1347,6 +1566,10 @@ private class DropDesktopFrame : JFrame("DROP") {
                     progressBytesLabel.text =
                         "${DesktopTransferController.formatBytes(prog.bytesTransferred)} / " +
                             "${DesktopTransferController.formatBytes(prog.totalBytes)}  ·  $pct%"
+                    if (prog.isDualBonded) {
+                        progressLinkBadge.text =
+                            "EXTREME TURBO · USB ${DesktopTransferController.formatSpeed(prog.wiredBytesPerSec)} + Wi-Fi ${DesktopTransferController.formatSpeed(prog.wirelessBytesPerSec)}"
+                    }
                 }
             },
             onFinished = { res ->
@@ -1552,6 +1775,49 @@ private class DropDesktopFrame : JFrame("DROP") {
         cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
         styleAsOutline(this)
         addActionListener { onClick() }
+    }
+}
+
+private class TurboRingSwingPanel : JPanel() {
+    @Volatile
+    var active: Boolean = true
+    private var phase: Float = 0.2f
+
+    init {
+        background = SURFACE
+        javax.swing.Timer(45) {
+            if (isShowing && active) {
+                phase += 0.03f
+                if (phase >= 1f) phase = 0.15f
+                repaint()
+            }
+        }.start()
+    }
+
+    override fun paintComponent(g: Graphics) {
+        super.paintComponent(g)
+        val g2 = g as Graphics2D
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        val cx = width / 2
+        val cy = height / 2
+        val maxR = (minOf(width, height) / 2) - 4
+        g2.color = Color(255, 255, 255, 65)
+        g2.drawOval(cx - maxR, cy - maxR, maxR * 2, maxR * 2)
+        if (active) {
+            val r1 = (maxR * phase).toInt()
+            val a1 = ((1f - phase) * 230).toInt().coerceIn(0, 255)
+            g2.color = Color(255, 255, 255, a1)
+            g2.drawOval(cx - r1, cy - r1, r1 * 2, r1 * 2)
+
+            val p2 = (phase + 0.5f) % 1f
+            val r2 = (maxR * p2).toInt()
+            val a2 = ((1f - p2) * 180).toInt().coerceIn(0, 255)
+            g2.color = Color(255, 255, 255, a2)
+            g2.drawOval(cx - r2, cy - r2, r2 * 2, r2 * 2)
+        }
+        val core = (maxR * 0.24f).toInt()
+        g2.color = FG_WHITE
+        g2.fillOval(cx - core, cy - core, core * 2, core * 2)
     }
 }
 

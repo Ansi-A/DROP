@@ -157,6 +157,11 @@ class MainActivity : ComponentActivity() {
                     onProceedToDiscovery = viewModel::proceedToSenderDiscovery,
                     onStartInstantHotspot = { viewModel.startInstantHotspot(silentOnFail = false) },
                     onToggleAutoAccept = viewModel::toggleAutoAccept,
+                    onToggleExtremeTurbo = viewModel::toggleExtremeTurbo,
+                    onOpenExtremeTurbo = viewModel::openExtremeTurboScreen,
+                    onEstablishExtremeTurbo = viewModel::establishExtremeTurboLink,
+                    onExtremeTurboSend = viewModel::startExtremeTurboSend,
+                    onExtremeTurboReceive = viewModel::startExtremeTurboReceive,
                     onOpenQrScanner = {
                         if (hasCameraPermission) {
                             viewModel.setQrScannerOpen(true)

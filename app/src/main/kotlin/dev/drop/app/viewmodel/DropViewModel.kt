@@ -68,6 +68,7 @@ enum class DropScreen {
     TRANSFER_DONE,
     RECEIVED_FILES,
     WEBDROP,
+    EXTREME_TURBO,
 }
 
 data class PendingConnectionInfo(
@@ -120,6 +121,12 @@ data class DropUiState(
     val selectedFiles: List<OutgoingFileSpec> = emptyList(),
     val receivedFiles: List<ReceivedFileItem> = emptyList(),
     val autoAcceptIncoming: Boolean = false,
+    val extremeTurboEnabled: Boolean = false,
+    val turboUsbReady: Boolean = false,
+    val turboUsbCapacityMbps: Int = 0,
+    val turboWifiReady: Boolean = false,
+    val turboWifiLabel: String = "Off",
+    val turboWifiCapacityMbps: Int = 0,
     val isQrScannerOpen: Boolean = false,
     val webDropUrl: String? = null,
     val webDropShortAddress: String? = null,
@@ -365,6 +372,82 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleAutoAccept() {
         _uiState.update { it.copy(autoAcceptIncoming = !it.autoAcceptIncoming) }
+    }
+
+    fun toggleExtremeTurbo() {
+        _uiState.update { it.copy(extremeTurboEnabled = !it.extremeTurboEnabled) }
+    }
+
+    fun openExtremeTurboScreen() {
+        refreshExtremeTurboCapacities()
+        _uiState.update {
+            it.copy(
+                screen = DropScreen.EXTREME_TURBO,
+                extremeTurboEnabled = true,
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun refreshExtremeTurboCapacities() {
+        val usbConnected = isUsbCableConnected()
+        val usbMbps = if (usbConnected) 240 else 0 // ~30 MB/s realistic USB 2.0/ADB throughput
+        val hotspotIp = LocalNetworkUtil.findHotspotIpv4Address()
+        val wifiIp = LocalNetworkUtil.findLocalIpv4Address()
+        val wm = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val linkMbps = runCatching { wm?.connectionInfo?.linkSpeed ?: 0 }.getOrDefault(0).coerceAtLeast(0)
+        val freqMhz = runCatching { wm?.connectionInfo?.frequency ?: 0 }.getOrDefault(0)
+        val (wifiReady, wifiLabel, wifiMbps) = when {
+            hotspotIp != null -> Triple(true, "Hotspot Active ($hotspotIp)", if (freqMhz >= 4900) 400 else 280)
+            wifiIp != null && linkMbps > 0 -> {
+                val band = if (freqMhz >= 4900) "5 GHz" else if (freqMhz in 2400..2500) "2.4 GHz" else "Wi-Fi"
+                // Real TCP goodput is ~60% of Wi-Fi PHY link speed
+                Triple(true, "$band Wi-Fi ($linkMbps Mbps PHY)", (linkMbps * 6) / 10)
+            }
+            wifiIp != null -> Triple(true, "Wi-Fi LAN ($wifiIp)", 160)
+            else -> Triple(false, "Off — Turn on Hotspot or Wi-Fi", 0)
+        }
+        _uiState.update {
+            it.copy(
+                turboUsbReady = usbConnected,
+                turboUsbCapacityMbps = usbMbps,
+                turboWifiReady = wifiReady,
+                turboWifiLabel = wifiLabel,
+                turboWifiCapacityMbps = wifiMbps,
+            )
+        }
+    }
+
+    fun establishExtremeTurboLink() {
+        refreshExtremeTurboCapacities()
+        ensurePcBackchannelListener()
+        val s = _uiState.value
+        val msg = when {
+            s.turboUsbReady && s.turboWifiReady ->
+                "Dual-Pipe Ready · USB-C (~${s.turboUsbCapacityMbps / 8} MB/s) + ${s.turboWifiLabel} (~${s.turboWifiCapacityMbps / 8} MB/s)"
+            s.turboUsbReady ->
+                "USB-C Ready · Turn on Hotspot or Wi-Fi to bond the 2nd pipe (or send over USB-C now)"
+            s.turboWifiReady ->
+                "Wireless Ready · Plug in USB-C cable to bond the 2nd pipe (or send over Wireless now)"
+            else ->
+                "Plug in USB-C cable and/or turn on Mobile Hotspot or Wi-Fi."
+        }
+        val action = if (!s.turboWifiReady) StatusAction("Open Hotspot", SystemActionKind.OPEN_HOTSPOT_SETTINGS) else null
+        setStatus(msg, action)
+    }
+
+    fun startExtremeTurboSend() {
+        _uiState.update { it.copy(extremeTurboEnabled = true) }
+        if (isUsbCableConnected()) {
+            startSendToPcUsbFlow()
+        } else {
+            startSendFlow()
+        }
+    }
+
+    fun startExtremeTurboReceive() {
+        _uiState.update { it.copy(extremeTurboEnabled = true) }
+        startReceiveFlow()
     }
 
     fun setQrScannerOpen(open: Boolean) {
@@ -1161,18 +1244,44 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
 
                     isTransferring.set(true)
                     val pinnedPeerFp = activeConn.peerFingerprintSha256
+                    val primaryIsUsb = targetHost == "127.0.0.1"
+                    val primaryMed = if (primaryIsUsb) {
+                        MultiLaneTransferCoordinator.LaneMedium.WIRED
+                    } else {
+                        MultiLaneTransferCoordinator.LaneMedium.WIRELESS
+                    }
+                    val bondUsbWithWifi = _uiState.value.extremeTurboEnabled && !primaryIsUsb && isUsbCableConnected()
                     val result = try {
                         var attemptRes = multiLane.sendFiles(
                             primaryConnection = activeConn,
                             localDeviceName = deviceName,
                             files = preparedFiles,
-                            openHelperConnection = {
-                                transport.connect(
-                                    host = targetHost,
-                                    port = peer.port,
-                                    connectTimeoutMs = 4_000,
-                                    baseSocketFactory = socketFactory,
-                                )
+                            primaryMedium = primaryMed,
+                            openHelperConnectionForLane = { laneId ->
+                                if (bondUsbWithWifi && laneId == 1) {
+                                    // Extreme Turbo: bond USB-C reverse tunnel alongside 5 GHz Wi-Fi lanes
+                                    runCatching {
+                                        transport.connect(
+                                            host = "127.0.0.1",
+                                            port = 44590,
+                                            connectTimeoutMs = 2_500,
+                                        ) to MultiLaneTransferCoordinator.LaneMedium.WIRED
+                                    }.getOrElse {
+                                        transport.connect(
+                                            host = targetHost,
+                                            port = peer.port,
+                                            connectTimeoutMs = 4_000,
+                                            baseSocketFactory = socketFactory,
+                                        ) to primaryMed
+                                    }
+                                } else {
+                                    transport.connect(
+                                        host = targetHost,
+                                        port = peer.port,
+                                        connectTimeoutMs = 4_000,
+                                        baseSocketFactory = socketFactory,
+                                    ) to primaryMed
+                                }
                             },
                             cancelFlag = cancelFlag,
                             onLanesActivated = { lanes ->

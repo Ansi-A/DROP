@@ -33,6 +33,9 @@ data class TransferProgress(
     val totalChunks: Int,
     val speedBytesPerSec: Long,
     val elapsedMs: Long,
+    val wiredBytesPerSec: Long = 0L,
+    val wirelessBytesPerSec: Long = 0L,
+    val isDualBonded: Boolean = false,
 ) {
     val fraction: Float
         get() = if (totalBytes <= 0L) 1f else (bytesTransferred.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)

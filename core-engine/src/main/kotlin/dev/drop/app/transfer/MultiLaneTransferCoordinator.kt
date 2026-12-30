@@ -44,6 +44,16 @@ class MultiLaneTransferCoordinator(
 
     data class ChunkTask(val fileIndex: Int, val chunkIndex: Int)
 
+    enum class LaneMedium { WIRED, WIRELESS }
+
+    private data class ActiveLaneStream(
+        val laneId: Int,
+        val medium: LaneMedium,
+        val input: DataInputStream,
+        val output: DataOutputStream,
+        val outLock: Any,
+    )
+
     fun sendFiles(
         primaryConnection: TransportConnection,
         localDeviceName: String,
@@ -53,6 +63,8 @@ class MultiLaneTransferCoordinator(
         onProgress: ((TransferProgress) -> Unit)? = null,
         onChunkFrameTransform: ((DropFrame.ChunkData, Int) -> DropFrame.ChunkData)? = null,
         onLanesActivated: ((Int) -> Unit)? = null,
+        primaryMedium: LaneMedium = LaneMedium.WIRELESS,
+        openHelperConnectionForLane: ((laneId: Int) -> Pair<TransportConnection, LaneMedium>)? = null,
     ): TransferResult {
         val startMs = System.currentTimeMillis()
         val helperConnections = java.util.Collections.synchronizedList(mutableListOf<TransportConnection>())
@@ -158,19 +170,23 @@ class MultiLaneTransferCoordinator(
                 expectedToSend >= minChunksForMultiLane -> maxLanes.coerceAtMost(4)
                 else -> 1
             }
-            val desiredHelpers = if (openHelperConnection != null && peerSupportsMultiLane && targetLanes > 1) {
+            val desiredHelpers = if ((openHelperConnectionForLane != null || openHelperConnection != null) && peerSupportsMultiLane && targetLanes > 1) {
                 targetLanes - 1
             } else {
                 0
             }
 
             val tidHex = ChunkHasher.toHex(manifest.transferId)
-            val laneStreams = mutableListOf<Triple<Int, DataInputStream, DataOutputStream>>()
-            laneStreams += Triple(0, input0, output0)
+            val laneStreams = mutableListOf<ActiveLaneStream>()
+            laneStreams += ActiveLaneStream(0, primaryMedium, input0, output0, output0Lock)
 
             for (laneId in 1..desiredHelpers) {
                 runCatching {
-                    val helperConn = openHelperConnection!!.invoke()
+                    val (helperConn, laneMedium) = if (openHelperConnectionForLane != null) {
+                        openHelperConnectionForLane.invoke(laneId)
+                    } else {
+                        openHelperConnection!!.invoke() to primaryMedium
+                    }
                     // FOR-04: Pin every sender-side helper lane to the primary lane's TLS peer certificate fingerprint.
                     // Never transmit frames or admit a helper connection whose peer identity differs from Lane 0.
                     if (helperConn.peerFingerprintSha256.isEmpty() ||
@@ -192,7 +208,7 @@ class MultiLaneTransferCoordinator(
                     val hReply = FrameCodec.readFrame(hIn) as? DropFrame.Hello
                     if (hReply?.deviceName == HELPER_ACK_NAME) {
                         helperConnections += helperConn
-                        laneStreams += Triple(laneId, hIn, hOut)
+                        laneStreams += ActiveLaneStream(laneId, laneMedium, hIn, hOut, Any())
                     } else {
                         runCatching { helperConn.close() }
                     }
@@ -200,25 +216,35 @@ class MultiLaneTransferCoordinator(
             }
             onLanesActivated?.invoke(laneStreams.size)
 
+            val hasWired = laneStreams.any { it.medium == LaneMedium.WIRED }
+            val hasWireless = laneStreams.any { it.medium == LaneMedium.WIRELESS }
+            val isDualBonded = hasWired && hasWireless
+            val wiredBytes = AtomicLong(0L)
+            val wirelessBytes = AtomicLong(0L)
+            val survivingStreams = ConcurrentHashMap<Int, ActiveLaneStream>()
+            laneStreams.forEach { survivingStreams[it.laneId] = it }
+
             val activeLaneCount = AtomicInteger(laneStreams.size)
             val congestion = AdaptiveCongestionController(
                 maxLanes = laneStreams.size,
-                initialLanes = laneStreams.size.coerceAtMost(2).coerceAtLeast(1),
+                initialLanes = if (isDualBonded) laneStreams.size else laneStreams.size.coerceAtMost(2).coerceAtLeast(1),
             )
             val fileEntriesByIndex = manifest.files.associateBy { it.fileIndex }
 
             if (expectedToSend > 0) {
                 val doneLatch = CountDownLatch(laneStreams.size)
-                for ((laneId, laneIn, laneOut) in laneStreams) {
-                    val isHelper = laneId > 0
+                for (lane in laneStreams) {
+                    val isHelper = lane.laneId > 0
                     val t = Thread(
                         {
                             runSenderLane(
-                                laneId = laneId,
+                                laneId = lane.laneId,
+                                laneMedium = lane.medium,
+                                isDualBonded = isDualBonded,
                                 isHelper = isHelper,
-                                laneIn = laneIn,
-                                laneOut = laneOut,
-                                laneOutLock = if (laneId == 0) output0Lock else Any(),
+                                laneIn = lane.input,
+                                laneOut = lane.output,
+                                laneOutLock = lane.outLock,
                                 files = files,
                                 manifest = manifest,
                                 fileEntriesByIndex = fileEntriesByIndex,
@@ -228,12 +254,15 @@ class MultiLaneTransferCoordinator(
                                 confirmedThisSession = confirmedThisSession,
                                 chunksTransmitted = chunksTransmitted,
                                 bytesTransferred = bytesTransferred,
+                                wiredBytes = wiredBytes,
+                                wirelessBytes = wirelessBytes,
                                 verifiedChunks = verifiedChunks,
                                 resumedBytes = resumedBytes,
                                 totalBytes = totalBytes,
                                 totalChunks = totalChunks,
                                 startMs = startMs,
                                 activeLaneCount = activeLaneCount,
+                                survivingStreams = survivingStreams,
                                 congestion = congestion,
                                 cancelFlag = cancelFlag,
                                 peerCancelAcked = peerCancelAcked,
@@ -243,7 +272,7 @@ class MultiLaneTransferCoordinator(
                             )
                             doneLatch.countDown()
                         },
-                        "drop-send-lane-$laneId",
+                        "drop-send-lane-${lane.laneId}",
                     )
                     t.isDaemon = true
                     t.priority = Thread.MAX_PRIORITY
@@ -285,14 +314,29 @@ class MultiLaneTransferCoordinator(
                 )
             }
 
-            FrameCodec.writeFrame(
-                output0,
-                DropFrame.TransferComplete(manifest.transferId, manifest.files.size, totalBytes),
-                flush = true,
-            )
+            // Control-lane promotion: prefer Lane 0 if alive, otherwise promote a surviving helper lane
+            // so mid-transfer USB-C unplug never aborts a dual-bonded transfer!
+            val controlLane = survivingStreams[0] ?: survivingStreams.values.firstOrNull()
+                ?: return TransferResult.Failed("All transfer lanes closed before completion")
+            for (other in survivingStreams.values) {
+                if (other.laneId != controlLane.laneId && other.laneId > 0) {
+                    runCatching {
+                        synchronized(other.outLock) {
+                            FrameCodec.writeFrame(other.output, DropFrame.Cancel(0, HELPER_DONE_REASON), flush = true)
+                        }
+                    }
+                }
+            }
+            synchronized(controlLane.outLock) {
+                FrameCodec.writeFrame(
+                    controlLane.output,
+                    DropFrame.TransferComplete(manifest.transferId, manifest.files.size, totalBytes),
+                    flush = true,
+                )
+            }
             // Wait briefly for receiver's TransferComplete ACK (or clean EOF) so we never tear down
             // TLS while the receiver is still committing final files.
-            runCatching { FrameCodec.readFrame(input0) }
+            runCatching { FrameCodec.readFrame(controlLane.input) }
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             val sentThisSession = (bytesTransferred.get() - resumedBytes).coerceAtLeast(0L)
             return TransferResult.Completed(
@@ -320,6 +364,8 @@ class MultiLaneTransferCoordinator(
 
     private fun runSenderLane(
         laneId: Int,
+        laneMedium: LaneMedium,
+        isDualBonded: Boolean,
         isHelper: Boolean,
         laneIn: DataInputStream,
         laneOut: DataOutputStream,
@@ -333,12 +379,15 @@ class MultiLaneTransferCoordinator(
         confirmedThisSession: AtomicInteger,
         chunksTransmitted: AtomicInteger,
         bytesTransferred: AtomicLong,
+        wiredBytes: AtomicLong,
+        wirelessBytes: AtomicLong,
         verifiedChunks: AtomicInteger,
         resumedBytes: Long,
         totalBytes: Long,
         totalChunks: Int,
         startMs: Long,
         activeLaneCount: AtomicInteger,
+        survivingStreams: ConcurrentHashMap<Int, ActiveLaneStream>,
         congestion: AdaptiveCongestionController,
         cancelFlag: AtomicBoolean,
         peerCancelAcked: AtomicBoolean,
@@ -379,6 +428,11 @@ class MultiLaneTransferCoordinator(
                                             congestion.onChunkAck(rttMs, len)
                                         }
                                         val nowBytes = bytesTransferred.addAndGet(len.toLong())
+                                        if (laneMedium == LaneMedium.WIRED) {
+                                            wiredBytes.addAndGet(len.toLong())
+                                        } else {
+                                            wirelessBytes.addAndGet(len.toLong())
+                                        }
                                         val nowVerified = verifiedChunks.incrementAndGet()
                                         confirmedThisSession.incrementAndGet()
 
@@ -396,6 +450,9 @@ class MultiLaneTransferCoordinator(
                                                 totalChunks = totalChunks,
                                                 speedBytesPerSec = (sentThisSession * 1000L) / elapsed,
                                                 elapsedMs = elapsed,
+                                                wiredBytesPerSec = (wiredBytes.get() * 1000L) / elapsed,
+                                                wirelessBytesPerSec = (wirelessBytes.get() * 1000L) / elapsed,
+                                                isDualBonded = isDualBonded,
                                             ),
                                         )
                                     }
@@ -444,10 +501,11 @@ class MultiLaneTransferCoordinator(
                 } catch (t: Throwable) {
                     if (!laneWriterDone.get() || inFlight.isNotEmpty()) {
                         laneFailed.set(true)
+                        survivingStreams.remove(laneId)
                         // Re-queue any unconfirmed chunks so surviving lanes finish seamlessly!
                         inFlight.values.forEach { workQueue.add(it) }
                         inFlight.clear()
-                        if (!isHelper || activeLaneCount.get() <= 1) {
+                        if (activeLaneCount.get() <= 1) {
                             fatalError.compareAndSet(
                                 null,
                                 if (cancelFlag.get()) TransferResult.Cancelled("Cancelled")
@@ -467,8 +525,10 @@ class MultiLaneTransferCoordinator(
         val chunkBuf = ByteArray(config.chunkSizeBytes)
         try {
             while (!cancelFlag.get() && fatalError.get() == null && !laneFailed.get()) {
-                // Adaptive congestion gate: pause helper lanes when Wi-Fi is congested so we avoid bufferbloat
-                if (!congestion.isLaneAllowed(laneId)) {
+                // Adaptive congestion gate: pause extra helper lanes when Wi-Fi is congested to avoid bufferbloat,
+                // while ALWAYS allowing the lowest surviving lane (so Lane-0 / USB failover never stalls!).
+                val minSurvivingLane = survivingStreams.keys.minOrNull() ?: 0
+                if (laneId != minSurvivingLane && !congestion.isLaneAllowed(laneId)) {
                     if (confirmedThisSession.get() >= expectedToSend) break
                     if (inFlight.isNotEmpty()) {
                         synchronized(laneOutLock) { laneOut.flush() }
@@ -538,18 +598,14 @@ class MultiLaneTransferCoordinator(
                 while (inFlight.isNotEmpty() && !laneFailed.get() && !cancelFlag.get() && fatalError.get() == null) {
                     Thread.sleep(2)
                 }
-                if (isHelper && !laneFailed.get() && fatalError.get() == null) {
-                    runCatching {
-                        FrameCodec.writeFrame(laneOut, DropFrame.Cancel(0, HELPER_DONE_REASON), flush = true)
-                    }
-                }
             }
         } catch (t: Throwable) {
             laneFailed.set(true)
+            survivingStreams.remove(laneId)
             congestion.onCongestionSignal()
             inFlight.values.forEach { workQueue.add(it) }
             inFlight.clear()
-            if (!isHelper || activeLaneCount.get() <= 1) {
+            if (activeLaneCount.get() <= 1) {
                 fatalError.compareAndSet(
                     null,
                     if (cancelFlag.get()) TransferResult.Cancelled("Cancelled")
@@ -559,7 +615,12 @@ class MultiLaneTransferCoordinator(
         } finally {
             laneWriterDone.set(true)
             activeLaneCount.decrementAndGet()
-            ackReader.join(3_000)
+            if (laneFailed.get()) {
+                ackReader.interrupt()
+                ackReader.join(250)
+            } else {
+                ackReader.join(3_000)
+            }
             openHandles.values.forEach { runCatching { it.close() } }
         }
     }
@@ -572,6 +633,7 @@ class MultiLaneTransferCoordinator(
         onApprovalRequired: (peerName: String, sasCode: SasCode, manifest: DropFrame.Manifest) -> Boolean,
         cancelFlag: AtomicBoolean = AtomicBoolean(false),
         onProgress: ((TransferProgress) -> Unit)? = null,
+        secondaryServer: TransportServer? = null,
     ): TransferResult {
         val startMs = System.currentTimeMillis()
         val openHandles = ConcurrentHashMap<Int, WritableFileHandle>()
@@ -585,8 +647,11 @@ class MultiLaneTransferCoordinator(
         val output0Lock = Any()
         val cancelFrameSent = AtomicBoolean(false)
         var helperAcceptor: Thread? = null
+        var secondaryHelperAcceptor: Thread? = null
         var cancelWatcher: Thread? = null
         var manifestReceived = false
+        val promotedCompletion = AtomicReference<TransferResult?>()
+        val chunksReceivedThisSession = AtomicInteger(0)
 
         try {
             val streamBufSize = config.chunkSizeBytes.coerceIn(128 * 1024, 1024 * 1024)
@@ -750,7 +815,6 @@ class MultiLaneTransferCoordinator(
 
             val bytesTransferred = AtomicLong(resumedBytes)
             val verifiedChunks = AtomicInteger(resumeState.totalVerifiedChunks())
-            val chunksReceivedThisSession = AtomicInteger(0)
             val totalBytes = manifest.totalBytes
             val totalChunks = manifest.totalChunks
             val fileMap = manifest.files.associateBy { it.fileIndex }
@@ -861,14 +925,80 @@ class MultiLaneTransferCoordinator(
                 return true
             }
 
-            // Start helper-lane acceptor if peer supports multi-lane
-            val peerSupportsMultiLane = (peerHello.capabilities and ProtocolConstants.CAP_MULTI_LANE) != 0
-            if (peerSupportsMultiLane && maxLanes > 1 && totalChunks >= minChunksForMultiLane) {
-                helperAcceptor = Thread(
+            fun commitAllAndFinish(ackOut: DataOutputStream, ackLock: Any, waitForHelpers: Boolean): TransferResult {
+                transferDone.set(true)
+                if (waitForHelpers) {
+                    val snapshot = synchronized(helperThreads) { helperThreads.toList() }
+                    snapshot.forEach { runCatching { if (it !== Thread.currentThread()) it.join(5_000) } }
+                }
+                val complete = synchronized(resumeLock) { resumeState.isTransferComplete() }
+                if (!complete) {
+                    synchronized(resumeLock) {
+                        resumeStore?.save(resumeState)
+                        resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
+                    }
+                    return TransferResult.Failed(
+                        "Transfer incomplete: verified ${verifiedChunks.get()}/$totalChunks chunks",
+                    )
+                }
+                val publishedPaths = ArrayList<String>(manifest.files.size)
+                for (idx in manifest.files.indices) {
+                    val entry = manifest.files[idx]
+                    val already = publishedByIndex[entry.fileIndex]
+                    if (already != null) {
+                        publishedPaths += already
+                        continue
+                    }
+                    val existingHandle = openHandles.remove(entry.fileIndex)
+                    if (existingHandle != null) {
+                        existingHandle.sync()
+                        val committed = existingHandle.commitFinal()
+                        runCatching { existingHandle.close() }
+                        publishedPaths += committed ?: savedPaths[idx]
+                    } else if (lazyHandles) {
+                        val (path, tmpHandle) = openTarget(entry)
+                        try {
+                            tmpHandle.sync()
+                            val committed = tmpHandle.commitFinal()
+                            publishedPaths += committed ?: path
+                        } finally {
+                            runCatching { tmpHandle.close() }
+                        }
+                    } else {
+                        return TransferResult.Failed("Missing file handle for ${entry.relativePath}")
+                    }
+                }
+                resumeStore?.delete(manifest.transferId)
+                // Echo TransferComplete ACK so sender closes cleanly after files are committed
+                runCatching {
+                    synchronized(ackLock) {
+                        FrameCodec.writeFrame(
+                            ackOut,
+                            DropFrame.TransferComplete(manifest.transferId, manifest.files.size, totalBytes),
+                            flush = true,
+                        )
+                    }
+                }
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                val receivedThisSession = (bytesTransferred.get() - resumedBytes).coerceAtLeast(0L)
+                return TransferResult.Completed(
+                    totalFiles = manifest.files.size,
+                    totalBytes = totalBytes,
+                    resumedBytes = resumedBytes,
+                    chunksTransmitted = chunksReceivedThisSession.get(),
+                    chunksVerified = verifiedChunks.get(),
+                    elapsedMs = elapsed,
+                    averageBytesPerSec = (receivedThisSession * 1000L) / elapsed,
+                    savedPaths = publishedPaths,
+                )
+            }
+
+            fun startHelperAcceptorFor(targetServer: TransportServer, tag: String): Thread {
+                return Thread(
                     {
                         var acceptedHelpers = 0
                         while (!transferDone.get() && !cancelFlag.get() && acceptedHelpers < maxLanes - 1) {
-                            val helperConn = runCatching { server.acceptWithTimeout(300) }.getOrNull() ?: continue
+                            val helperConn = runCatching { targetServer.acceptWithTimeout(300) }.getOrNull() ?: continue
                             acceptedHelpers++
                             helperConnections += helperConn
                             val worker = Thread(
@@ -895,6 +1025,15 @@ class MultiLaneTransferCoordinator(
                                                         laneCount++
                                                         handleIncomingChunk(f, hOut, hLock, laneCount)
                                                     }
+                                                    is DropFrame.TransferComplete -> {
+                                                        // Promoted helper lane completing transfer after Lane 0 (e.g. USB) dropped!
+                                                        hOut.flush()
+                                                        val alreadyComplete = synchronized(resumeLock) { resumeState.isTransferComplete() }
+                                                        val res = commitAllAndFinish(hOut, hLock, waitForHelpers = !alreadyComplete)
+                                                        promotedCompletion.compareAndSet(null, res)
+                                                        runCatching { primaryConnection.close() }
+                                                        break
+                                                    }
                                                     is DropFrame.Cancel -> {
                                                         hOut.flush()
                                                         if (f.reason != HELPER_DONE_REASON) {
@@ -910,7 +1049,7 @@ class MultiLaneTransferCoordinator(
                                         }
                                     }
                                 },
-                                "drop-recv-helper-$acceptedHelpers",
+                                "drop-recv-helper-$tag-$acceptedHelpers",
                             )
                             worker.isDaemon = true
                             worker.priority = Thread.MAX_PRIORITY
@@ -918,10 +1057,19 @@ class MultiLaneTransferCoordinator(
                             worker.start()
                         }
                     },
-                    "drop-helper-acceptor",
+                    "drop-helper-acceptor-$tag",
                 ).apply {
                     isDaemon = true
                     start()
+                }
+            }
+
+            // Start helper-lane acceptor(s) if peer supports multi-lane
+            val peerSupportsMultiLane = (peerHello.capabilities and ProtocolConstants.CAP_MULTI_LANE) != 0
+            if (peerSupportsMultiLane && maxLanes > 1 && totalChunks >= minChunksForMultiLane) {
+                helperAcceptor = startHelperAcceptorFor(server, "p")
+                if (secondaryServer != null) {
+                    secondaryHelperAcceptor = startHelperAcceptorFor(secondaryServer, "s")
                 }
             }
 
@@ -953,71 +1101,7 @@ class MultiLaneTransferCoordinator(
 
                     is DropFrame.TransferComplete -> {
                         output0.flush()
-                        transferDone.set(true)
-                        // Wait briefly for any helper lanes to finish flushing final writes
-                        val snapshot = synchronized(helperThreads) { helperThreads.toList() }
-                        snapshot.forEach { runCatching { it.join(5_000) } }
-
-                        val complete = synchronized(resumeLock) { resumeState.isTransferComplete() }
-                        if (!complete) {
-                            synchronized(resumeLock) {
-                                resumeStore?.save(resumeState)
-                                resumeStore?.saveChunkDigests(manifest.transferId, chunkDigests)
-                            }
-                            return TransferResult.Failed(
-                                "Transfer incomplete: verified ${verifiedChunks.get()}/$totalChunks chunks",
-                            )
-                        }
-                        val publishedPaths = ArrayList<String>(manifest.files.size)
-                        for (idx in manifest.files.indices) {
-                            val entry = manifest.files[idx]
-                            val already = publishedByIndex[entry.fileIndex]
-                            if (already != null) {
-                                publishedPaths += already
-                                continue
-                            }
-                            val existingHandle = openHandles.remove(entry.fileIndex)
-                            if (existingHandle != null) {
-                                existingHandle.sync()
-                                val committed = existingHandle.commitFinal()
-                                runCatching { existingHandle.close() }
-                                publishedPaths += committed ?: savedPaths[idx]
-                            } else if (lazyHandles) {
-                                val (path, tmpHandle) = openTarget(entry)
-                                try {
-                                    tmpHandle.sync()
-                                    val committed = tmpHandle.commitFinal()
-                                    publishedPaths += committed ?: path
-                                } finally {
-                                    runCatching { tmpHandle.close() }
-                                }
-                            } else {
-                                return TransferResult.Failed("Missing file handle for ${entry.relativePath}")
-                            }
-                        }
-                        resumeStore?.delete(manifest.transferId)
-                        // Echo TransferComplete ACK so sender closes cleanly after files are committed
-                        runCatching {
-                            synchronized(output0Lock) {
-                                FrameCodec.writeFrame(
-                                    output0,
-                                    DropFrame.TransferComplete(manifest.transferId, manifest.files.size, totalBytes),
-                                    flush = true,
-                                )
-                            }
-                        }
-                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                        val receivedThisSession = (bytesTransferred.get() - resumedBytes).coerceAtLeast(0L)
-                        return TransferResult.Completed(
-                            totalFiles = manifest.files.size,
-                            totalBytes = totalBytes,
-                            resumedBytes = resumedBytes,
-                            chunksTransmitted = chunksReceivedThisSession.get(),
-                            chunksVerified = verifiedChunks.get(),
-                            elapsedMs = elapsed,
-                            averageBytesPerSec = (receivedThisSession * 1000L) / elapsed,
-                            savedPaths = publishedPaths,
-                        )
+                        return commitAllAndFinish(output0, output0Lock, waitForHelpers = true)
                     }
 
                     is DropFrame.Cancel -> {
@@ -1046,6 +1130,32 @@ class MultiLaneTransferCoordinator(
                 }
             }
         } catch (t: Throwable) {
+            // If primary lane (e.g. USB-C) dropped mid-transfer while helper lanes (e.g. 5 GHz Wi-Fi)
+            // are still actively receiving chunks, stay alive while progress advances until a helper
+            // lane promotes & commits TransferComplete (exits in <= 1.2s if all lanes actually died).
+            if (manifestReceived && !cancelFlag.get() && remoteCancelReason.get() == null && promotedCompletion.get() == null) {
+                val activeHelpers = synchronized(helperThreads) { helperThreads.toList() }
+                if (activeHelpers.any { it.isAlive }) {
+                    var lastChunks = chunksReceivedThisSession.get()
+                    var idleSinceMs = System.currentTimeMillis()
+                    while (promotedCompletion.get() == null &&
+                        !cancelFlag.get() &&
+                        remoteCancelReason.get() == null &&
+                        activeHelpers.any { it.isAlive }
+                    ) {
+                        val nowChunks = chunksReceivedThisSession.get()
+                        if (nowChunks != lastChunks) {
+                            lastChunks = nowChunks
+                            idleSinceMs = System.currentTimeMillis()
+                        } else if (System.currentTimeMillis() - idleSinceMs > 3_000L) {
+                            break
+                        }
+                        runCatching { Thread.sleep(25) }
+                    }
+                }
+            }
+            promotedCompletion.get()?.let { return it }
+
             currentResume?.let {
                 synchronized(resumeLock) {
                     runCatching { resumeStore?.save(it) }
@@ -1066,6 +1176,7 @@ class MultiLaneTransferCoordinator(
             cancelWatcher?.interrupt()
             synchronized(helperConnections) { helperConnections.toList() }.forEach { runCatching { it.close() } }
             helperAcceptor?.join(1_000)
+            secondaryHelperAcceptor?.join(1_000)
             val snapshot = synchronized(helperThreads) { helperThreads.toList() }
             snapshot.forEach { runCatching { it.join(1_000) } }
             openHandles.values.forEach { runCatching { it.close() } }
