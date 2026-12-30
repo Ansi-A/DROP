@@ -1306,11 +1306,11 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         MultiLaneTransferCoordinator.LaneMedium.WIRELESS
                     }
-                    // Extreme Turbo: if starting over USB-C and we don't have PC's wireless IP yet,
-                    // do a 1.5s pair-exchange over USB-C to auto-discover PC's Wi-Fi/Hotspot IP!
-                    if (_uiState.value.extremeTurboEnabled && primaryIsUsb && pairedPcWirelessHost == null) {
+                    // Extreme Turbo: always refresh PC's live wireless IP over USB-C (~20ms) so switching
+                    // between campus Wi-Fi and Mobile Hotspot immediately bonds the new IP instead of a stale one!
+                    if (_uiState.value.extremeTurboEnabled && primaryIsUsb) {
                         val localWirelessIp = LocalNetworkUtil.findStrictHotspotIpv4Address() ?: LocalNetworkUtil.findLocalIpv4Address()
-                        runCatching {
+                        val freshPair = runCatching {
                             MultiLaneTransferCoordinator.pairWithPeer(
                                 host = targetHost,
                                 port = peer.port,
@@ -1319,8 +1319,11 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                 localSecondaryHost = localWirelessIp,
                                 localSecondaryPort = LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT,
                             )
-                        }.getOrNull()?.remoteSecondaryHost?.let {
-                            pairedPcWirelessHost = it
+                        }.getOrNull()
+                        if (freshPair != null) {
+                            pairedPcWirelessHost = freshPair.remoteSecondaryHost
+                            pairedPcWirelessPort = freshPair.remoteSecondaryPort.takeIf { it in 1..65535 }
+                                ?: LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT
                         }
                     }
                     val bondWifiFromUsb = _uiState.value.extremeTurboEnabled && primaryIsUsb && !pairedPcWirelessHost.isNullOrBlank()

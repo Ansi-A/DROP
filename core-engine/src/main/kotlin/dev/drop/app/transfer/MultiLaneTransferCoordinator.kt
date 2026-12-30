@@ -225,20 +225,33 @@ class MultiLaneTransferCoordinator(
             laneStreams.forEach { survivingStreams[it.laneId] = it }
 
             val activeLaneCount = AtomicInteger(laneStreams.size)
-            val congestion = AdaptiveCongestionController(
-                maxLanes = laneStreams.size,
-                initialLanes = if (isDualBonded) laneStreams.size else laneStreams.size.coerceAtMost(2).coerceAtLeast(1),
+            val wiredCount = laneStreams.count { it.medium == LaneMedium.WIRED }.coerceAtLeast(1)
+            val wirelessCount = laneStreams.count { it.medium == LaneMedium.WIRELESS }.coerceAtLeast(1)
+            // Independent congestion controllers per physical medium so USB-C's ~2 ms RTT
+            // never falsely flags Wi-Fi / Hotspot's ~30-60 ms RTT as congested!
+            val wiredCongestion = AdaptiveCongestionController(
+                maxLanes = wiredCount,
+                initialLanes = wiredCount,
+            )
+            val wirelessCongestion = AdaptiveCongestionController(
+                maxLanes = wirelessCount,
+                initialLanes = if (isDualBonded) wirelessCount else wirelessCount.coerceAtMost(2).coerceAtLeast(1),
             )
             val fileEntriesByIndex = manifest.files.associateBy { it.fileIndex }
 
             if (expectedToSend > 0) {
                 val doneLatch = CountDownLatch(laneStreams.size)
+                var wiredIdx = 0
+                var wirelessIdx = 0
                 for (lane in laneStreams) {
                     val isHelper = lane.laneId > 0
+                    val mediumLaneIdx = if (lane.medium == LaneMedium.WIRED) wiredIdx++ else wirelessIdx++
+                    val laneCongestion = if (lane.medium == LaneMedium.WIRED) wiredCongestion else wirelessCongestion
                     val t = Thread(
                         {
                             runSenderLane(
                                 laneId = lane.laneId,
+                                mediumLaneIndex = mediumLaneIdx,
                                 laneMedium = lane.medium,
                                 isDualBonded = isDualBonded,
                                 isHelper = isHelper,
@@ -263,7 +276,7 @@ class MultiLaneTransferCoordinator(
                                 startMs = startMs,
                                 activeLaneCount = activeLaneCount,
                                 survivingStreams = survivingStreams,
-                                congestion = congestion,
+                                congestion = laneCongestion,
                                 cancelFlag = cancelFlag,
                                 peerCancelAcked = peerCancelAcked,
                                 fatalError = fatalError,
@@ -364,6 +377,7 @@ class MultiLaneTransferCoordinator(
 
     private fun runSenderLane(
         laneId: Int,
+        mediumLaneIndex: Int,
         laneMedium: LaneMedium,
         isDualBonded: Boolean,
         isHelper: Boolean,
@@ -525,10 +539,12 @@ class MultiLaneTransferCoordinator(
         val chunkBuf = ByteArray(config.chunkSizeBytes)
         try {
             while (!cancelFlag.get() && fatalError.get() == null && !laneFailed.get()) {
-                // Adaptive congestion gate: pause extra helper lanes when Wi-Fi is congested to avoid bufferbloat,
-                // while ALWAYS allowing the lowest surviving lane (so Lane-0 / USB failover never stalls!).
-                val minSurvivingLane = survivingStreams.keys.minOrNull() ?: 0
-                if (laneId != minSurvivingLane && !congestion.isLaneAllowed(laneId)) {
+                // Adaptive congestion gate per physical medium: pause extra helper lanes on this medium
+                // if congested, while ALWAYS allowing the lowest surviving lane on this medium!
+                val minSurvivingOnMedium = survivingStreams.values
+                    .filter { it.medium == laneMedium }
+                    .minOfOrNull { it.laneId } ?: laneId
+                if (laneId != minSurvivingOnMedium && !congestion.isLaneAllowed(mediumLaneIndex)) {
                     if (confirmedThisSession.get() >= expectedToSend) break
                     if (inFlight.isNotEmpty()) {
                         synchronized(laneOutLock) { laneOut.flush() }
