@@ -77,7 +77,7 @@ Every native transfer runs on a shared Kotlin multi-lane engine with up to 4 par
 
 ### Privacy
 
-Every build executes `./gradlew verifyHygiene` to block analytics, crash reporting, advertising SDKs, and Google Play Services from entering the dependency graph.
+Every build executes `./gradlew verifyHygiene` to block analytics, crash reporting, advertising SDKs, and Google Play Services from entering the dependency graph. See [PRIVACY.md](PRIVACY.md) for the full privacy policy.
 
 Android builds ship in two flavors:
 - `play` flavor: zero restricted Play Store permissions (`REQUEST_INSTALL_PACKAGES` and `QUERY_ALL_PACKAGES` are excluded).
