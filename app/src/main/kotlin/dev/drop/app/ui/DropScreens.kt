@@ -1978,6 +1978,26 @@ private fun TransferProgressScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         )
                     }
+                } else if (state.extremeTurboEnabled) {
+                    val singlePipeLabel = if (prog.wiredBytesPerSec > 0L) {
+                        "USB-C CONNECTED · Wi-Fi / Hotspot NOT bonded"
+                    } else {
+                        "WI-FI / HOTSPOT CONNECTED · USB-C NOT connected"
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = singlePipeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
                 if (state.linkSummary.isNotBlank()) {
                     Card(

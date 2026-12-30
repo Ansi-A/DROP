@@ -65,6 +65,7 @@ class MultiLaneTransferCoordinator(
         onLanesActivated: ((Int) -> Unit)? = null,
         primaryMedium: LaneMedium = LaneMedium.WIRELESS,
         openHelperConnectionForLane: ((laneId: Int) -> Pair<TransportConnection, LaneMedium>)? = null,
+        onPeerSecondaryEndpoint: ((host: String, port: Int) -> Unit)? = null,
     ): TransferResult {
         val startMs = System.currentTimeMillis()
         val helperConnections = java.util.Collections.synchronizedList(mutableListOf<TransportConnection>())
@@ -129,6 +130,13 @@ class MultiLaneTransferCoordinator(
             )
             val peerHello = FrameCodec.readFrame(input0) as? DropFrame.Hello
                 ?: return TransferResult.Failed("Expected HELLO from receiver")
+            val peerHelloInfo = decodePairPayload(peerHello.deviceName, "DROP Peer")
+            if (!peerHelloInfo.secondaryHost.isNullOrBlank()) {
+                onPeerSecondaryEndpoint?.invoke(
+                    peerHelloInfo.secondaryHost,
+                    peerHelloInfo.secondaryPort.takeIf { it in 1..65535 } ?: 44589,
+                )
+            }
 
             val manifest = baseEngine.buildManifest(files, config.chunkSizeBytes)
             FrameCodec.writeFrame(output0, manifest)
@@ -748,7 +756,7 @@ class MultiLaneTransferCoordinator(
             FrameCodec.writeFrame(
                 output0,
                 DropFrame.Hello(
-                    deviceName = localDeviceName,
+                    deviceName = encodePairPayload(localDeviceName, localSecondaryHost, localSecondaryPort),
                     capabilities = localCaps,
                     preferredChunkSize = config.chunkSizeBytes,
                 ),
@@ -758,7 +766,8 @@ class MultiLaneTransferCoordinator(
                 ?: return TransferResult.Failed("Expected MANIFEST from sender")
             manifestReceived = true
 
-            val approved = onApprovalRequired(peerHello.deviceName, primaryConnection.sasCode, manifest)
+            val cleanPeerName = decodePairPayload(peerHello.deviceName, "DROP Peer").deviceName
+            val approved = onApprovalRequired(cleanPeerName, primaryConnection.sasCode, manifest)
             if (!approved) {
                 FrameCodec.writeFrame(
                     output0,

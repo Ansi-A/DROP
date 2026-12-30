@@ -1306,44 +1306,30 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         MultiLaneTransferCoordinator.LaneMedium.WIRELESS
                     }
-                    // Extreme Turbo: always refresh PC's live wireless IP over USB-C (~20ms) so switching
-                    // between campus Wi-Fi and Mobile Hotspot immediately bonds the new IP instead of a stale one!
-                    if (_uiState.value.extremeTurboEnabled && primaryIsUsb) {
-                        val localWirelessIp = LocalNetworkUtil.findStrictHotspotIpv4Address() ?: LocalNetworkUtil.findLocalIpv4Address()
-                        val freshPair = runCatching {
-                            MultiLaneTransferCoordinator.pairWithPeer(
-                                host = targetHost,
-                                port = peer.port,
-                                localDeviceName = deviceName,
-                                connectTimeoutMs = 1_500,
-                                localSecondaryHost = localWirelessIp,
-                                localSecondaryPort = LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT,
-                            )
-                        }.getOrNull()
-                        if (freshPair != null) {
-                            pairedPcWirelessHost = freshPair.remoteSecondaryHost
-                            pairedPcWirelessPort = freshPair.remoteSecondaryPort.takeIf { it in 1..65535 }
-                                ?: LocalDiscoveryCoordinator.DEFAULT_DIRECT_PORT
-                        }
-                    }
-                    val bondWifiFromUsb = _uiState.value.extremeTurboEnabled && primaryIsUsb && !pairedPcWirelessHost.isNullOrBlank()
+                    // Zero-deadlock dual-pipe bonding: receiver piggybacks its live Wi-Fi/Hotspot IP
+                    // right inside the primary Hello reply (no extra socket before Lane 0!).
                     val bondUsbFromWifi = _uiState.value.extremeTurboEnabled && !primaryIsUsb && isUsbCableConnected()
-                    val secondaryWifiHost = pairedPcWirelessHost
-                    val secondaryWifiPort = pairedPcWirelessPort
                     val result = try {
                         var attemptRes = multiLane.sendFiles(
                             primaryConnection = activeConn,
                             localDeviceName = deviceName,
                             files = preparedFiles,
                             primaryMedium = primaryMed,
+                            onPeerSecondaryEndpoint = { secHost, secPort ->
+                                pairedPcWirelessHost = secHost
+                                pairedPcWirelessPort = secPort
+                            },
                             openHelperConnectionForLane = { laneId ->
-                                if (bondWifiFromUsb && laneId >= 2 && secondaryWifiHost != null) {
-                                    // Extreme Turbo (USB primary): Lanes 0-1 over USB-C, Lanes 2-3 over Wi-Fi/Hotspot
+                                val liveWifiHost = pairedPcWirelessHost
+                                val liveWifiPort = pairedPcWirelessPort
+                                val bondWifiFromUsb = _uiState.value.extremeTurboEnabled && primaryIsUsb && !liveWifiHost.isNullOrBlank()
+                                if (bondWifiFromUsb && laneId >= 2 && liveWifiHost != null) {
+                                    // Extreme Turbo (USB primary): Lanes 0-1 over USB-C, Lanes 2-3 over live Wi-Fi/Hotspot
                                     runCatching {
                                         transport.connect(
-                                            host = secondaryWifiHost,
-                                            port = secondaryWifiPort,
-                                            connectTimeoutMs = 2_500,
+                                            host = liveWifiHost,
+                                            port = liveWifiPort,
+                                            connectTimeoutMs = 2_000,
                                             baseSocketFactory = socketFactory,
                                         ) to MultiLaneTransferCoordinator.LaneMedium.WIRELESS
                                     }.getOrElse {
@@ -1360,7 +1346,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                         transport.connect(
                                             host = "127.0.0.1",
                                             port = 44590,
-                                            connectTimeoutMs = 2_500,
+                                            connectTimeoutMs = 2_000,
                                         ) to MultiLaneTransferCoordinator.LaneMedium.WIRED
                                     }.getOrElse {
                                         transport.connect(

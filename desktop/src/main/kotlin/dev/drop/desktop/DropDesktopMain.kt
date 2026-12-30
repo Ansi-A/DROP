@@ -1599,6 +1599,12 @@ private class DropDesktopFrame : JFrame("DROP") {
                     if (prog.isDualBonded) {
                         progressLinkBadge.text =
                             "EXTREME TURBO · USB ${DesktopTransferController.formatSpeed(prog.wiredBytesPerSec)} + Wi-Fi ${DesktopTransferController.formatSpeed(prog.wirelessBytesPerSec)}"
+                    } else if (controller.extremeTurboEnabled) {
+                        progressLinkBadge.text = if (prog.wiredBytesPerSec > 0L) {
+                            "USB-C CONNECTED · Wi-Fi / Hotspot NOT bonded"
+                        } else {
+                            "WI-FI / HOTSPOT CONNECTED · USB-C NOT connected"
+                        }
                     }
                 }
             },

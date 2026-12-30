@@ -392,12 +392,12 @@ class DesktopTransferController(
                         maxLanes = 4,
                     )
                     val session = connectedPhone
-                    val bondSecondaryHost = if (extremeTurboEnabled) {
+                    var liveSecondaryHost = if (extremeTurboEnabled) {
                         session?.secondaryHost?.takeIf { it.isNotBlank() }
                     } else null
-                    val bondSecondaryPort = if (bondSecondaryHost != null) {
+                    var liveSecondaryPort = if (liveSecondaryHost != null) {
                         session?.secondaryPort?.takeIf { it in 1..65535 } ?: UsbCBridge.USB_PORT
-                    } else 0
+                    } else UsbCBridge.USB_PORT
                     val primaryMed = if (viaUsbC) {
                         MultiLaneTransferCoordinator.LaneMedium.WIRED
                     } else {
@@ -430,11 +430,19 @@ class DesktopTransferController(
                                     localDeviceName = deviceName,
                                     files = specs,
                                     primaryMedium = primaryMed,
+                                    onPeerSecondaryEndpoint = { secHost, secPort ->
+                                        if (extremeTurboEnabled && viaUsbC) {
+                                            liveSecondaryHost = secHost
+                                            liveSecondaryPort = secPort
+                                        }
+                                    },
                                     openHelperConnectionForLane = { laneId ->
+                                        val secHost = liveSecondaryHost
+                                        val secPort = liveSecondaryPort
                                         // Extreme Turbo: Lanes 0-1 on primary, Lanes 2-3 on secondary (with clean fallback)
-                                        if (bondSecondaryHost != null && laneId >= 2) {
+                                        if (extremeTurboEnabled && secHost != null && laneId >= 2) {
                                             runCatching {
-                                                transport.connect(bondSecondaryHost, bondSecondaryPort, connectTimeoutMs = 3_000) to secondaryMed
+                                                transport.connect(secHost, secPort, connectTimeoutMs = 2_000) to secondaryMed
                                             }.getOrElse {
                                                 transport.connect(host, port, connectTimeoutMs = 4_000) to primaryMed
                                             }
@@ -444,7 +452,7 @@ class DesktopTransferController(
                                     },
                                     cancelFlag = cancelFlag,
                                     onLanesActivated = { lanes ->
-                                        val modeTag = if (bondSecondaryHost != null) "EXTREME TURBO (USB + Wi-Fi)" else if (viaUsbC) "USB-C" else host
+                                        val modeTag = if (liveSecondaryHost != null) "EXTREME TURBO (USB + Wi-Fi)" else if (viaUsbC) "USB-C" else host
                                         onStatus("Streaming on $lanes parallel ${conn.tlsProtocol} lanes ($modeTag)")
                                     },
                                     onProgress = onProgress,
