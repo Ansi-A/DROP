@@ -20,6 +20,7 @@ object DropPermissions {
     const val PERM_READ_MEDIA_AUDIO = "android.permission.READ_MEDIA_AUDIO"
     const val PERM_READ_MEDIA_VISUAL_USER_SELECTED = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
     const val PERM_READ_EXTERNAL_STORAGE = Manifest.permission.READ_EXTERNAL_STORAGE
+    const val PERM_WRITE_EXTERNAL_STORAGE = Manifest.permission.WRITE_EXTERNAL_STORAGE
     const val PERM_BLUETOOTH_ADVERTISE = "android.permission.BLUETOOTH_ADVERTISE"
     const val PERM_BLUETOOTH_SCAN = "android.permission.BLUETOOTH_SCAN"
     const val PERM_BLUETOOTH_CONNECT = "android.permission.BLUETOOTH_CONNECT"
@@ -60,6 +61,10 @@ object DropPermissions {
                 PERM_READ_MEDIA_IMAGES,
                 PERM_READ_MEDIA_VIDEO,
                 PERM_READ_MEDIA_AUDIO,
+            )
+            sdkInt <= Build.VERSION_CODES.P -> listOf(
+                PERM_READ_EXTERNAL_STORAGE,
+                PERM_WRITE_EXTERNAL_STORAGE,
             )
             else -> listOf(PERM_READ_EXTERNAL_STORAGE)
         }

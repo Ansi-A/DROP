@@ -66,6 +66,15 @@ class DropTransferService : Service() {
         return START_NOT_STICKY
     }
 
+    /** Android 15 (API 35) enforces a 6-hour rolling timeout on dataSync foreground services. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        foregroundStarted = false
+        isServiceRunning = false
+        releaseLocks()
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         foregroundStarted = false
         isServiceRunning = false

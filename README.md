@@ -1,144 +1,133 @@
 # DROP
 
-**Fast, 100% offline, peer-to-peer file sharing for Android, Windows, Linux, and macOS.**
+Direct, offline file transfers between Android, Windows, Linux, macOS, and any browser.
 
-[![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS-black)](#installation)
-[![Android](https://img.shields.io/badge/Android-API%2026%2B-black)](#installation)
-[![Engine](https://img.shields.io/badge/transport-Multi--Lane%20TLS%201.3-black)](#security--reliability)
-[![Privacy](https://img.shields.io/badge/telemetry-Zero%20Analytics%20%2F%20Zero%20Cloud-black)](#privacy-first-by-construction)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-black.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Browser-black)](#install)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-black)](#install)
+[![Transport](https://img.shields.io/badge/Transport-Multi--Lane%20TLS%201.3-black)](#security)
+[![Telemetry](https://img.shields.io/badge/Telemetry-None-black)](#privacy)
 
-DROP transfers files directly between devices over **Wi-Fi Direct**, **Mobile Hotspot / LAN**, or **USB-C Cable Turbo** — with **no internet, no accounts, no cloud servers, no ads, and no tracking**. Both the Android app and Desktop app run on the same pure-Kotlin multi-lane TLS 1.3 transfer engine.
+DROP sends files, folders, and installed apps directly between nearby devices over Wi-Fi Direct, Mobile Hotspot, local LAN, USB-C cable, or a local browser session. It runs without internet access, accounts, cloud relays, ads, or analytics.
 
----
-
-## Features
-
-- **Phone ↔ Phone (Android 8.0+ / API 26–35)**
-  - Automatic 5 GHz Wi-Fi Direct with automatic 2.4 GHz / Local-Only Hotspot fallback.
-  - Offline BLE discovery and built-in QR code pairing.
-  - Persistent paired sessions, multi-file & APK transfers, and 1-tap APK install for received apps.
-  - Public `Downloads/DROP` storage via `MediaStore.Downloads` (Android 10+) and legacy public storage (Android 8–9).
-- **Phone ↔ PC (Windows · Linux · macOS)**
-  - **2-way transfers** (Phone → PC and PC → Phone) with QR pairing, drag-and-drop send, and live link diagnostics.
-  - **1-Click USB-C Cable Turbo:** Uses scoped `adb forward` / `adb reverse` tunnels (`tcp:44590` / `tcp:44591` → `44589`) to transfer directly over a USB cable — works completely offline, even in **Airplane Mode**.
-- **Resilient Multi-Lane Engine**
-  - Parallel TLS 1.3 streaming (up to 4 lanes) with work-stealing and automatic lane failover.
-  - Exact chunk-level resume with per-chunk SHA-256 verification and on-disk integrity checks.
-  - Deterministic `Cancel` / `Cancel-ACK` handshake so both devices stop immediately without leaving corrupted files behind.
-- **Minimal Footprint**
-  - Monochrome UI with zero bloatware, zero Google Play Services, and zero third-party analytics SDKs.
-  - ~1.2 MB minified Android release APK · ~3.4 MB portable Desktop JAR.
+Measured on a Samsung Galaxy A52 (USB 2.0) + Linux laptop with Extreme Turbo bonding (USB-C + 5 GHz Hotspot): **52.4 MB/s peak** and **50.0 MB/s sustained** over a 1.93 GiB transfer, with all 989 chunks verified via SHA-256 over TLS 1.3.
 
 ---
 
-## Security & Reliability
+## Screenshots
 
-DROP is built around verifiable, defense-in-depth guarantees rather than trust-on-first-packet shortcuts:
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/android-home.jpg" alt="DROP Android home screen" width="240" /><br />
+      <sub>Android home screen</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/extreme-turbo-android.png" alt="DROP Android Extreme Turbo at 52.4 MB/s" width="240" /><br />
+      <sub>Extreme Turbo on Android (52.4 MB/s)</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/android-pc-transfer.jpg" alt="DROP Android PC transfer options" width="240" /><br />
+      <sub>2-way PC pairing options</sub>
+    </td>
+  </tr>
+</table>
 
-| Layer | Implementation |
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/desktop-turbo-panel.jpg" alt="DROP Desktop Extreme Turbo mode" width="420" /><br />
+      <sub>Desktop Extreme Turbo control panel</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/extreme-turbo-desktop.png" alt="DROP Desktop receiving at 50.0 MB/s" width="420" /><br />
+      <sub>Desktop receiving 1.93 GiB at 50.0 MB/s</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Transfer Modes
+
+| Mode | Devices | How it connects |
+|---|---|---|
+| ↗ Send / ↙ Receive | Android ↔ Android | 5 GHz Wi-Fi Direct, Local Hotspot fallback, BLE auto-discovery, or QR scan |
+| ⌘ Phone ↔ PC (Wi-Fi / Hotspot) | Android ↔ Windows / Linux / macOS | Scan Desktop QR once to open a 2-way session for sending and receiving |
+| ⌁ USB-C Cable Turbo | Android ↔ PC | Scoped `adb forward` / `adb reverse` tunnels; works offline even in Airplane Mode |
+| ◎ Extreme Turbo Drop | Android ↔ PC | Bonds USB-C (Lanes 0-1) + 5 GHz Hotspot or Wi-Fi (Lanes 2-3) with automatic single-pipe failover if either link drops |
+| ⊞ PC ↔ PC | Windows / Linux / macOS | Automatic UDP LAN radar or direct IP entry with 6-digit SAS confirmation |
+| ◫ WebDrop | Any device with a browser (iPhone, iPad, laptop) | Embedded offline HTTP server with QR code, short `<IP>:8080` entry, 6-digit PIN gate, and pause/resume downloads |
+
+---
+
+## How Transfers Stay Fast and Safe
+
+Every native transfer runs on a shared Kotlin multi-lane engine with up to 4 parallel TLS 1.3 streams, work-stealing chunk scheduling, and independent congestion control for wired and wireless links.
+
+### Security
+
+| Layer | Behavior |
 |---|---|
-| **Transport Encryption** | Mutual-auth TLS 1.3 over ephemeral per-session X.509 certificates (strict certificate validity checks; TLS 1.2 fallback restricted to older Android runtimes where required). |
-| **Peer Authentication** | 6-digit Short Authentication String (SAS) confirmation + SHA-256 certificate fingerprint pinning (`PeerTrustPolicy`). Unknown peers—including `127.0.0.1` / `::1`—never bypass explicit approval. Helper lanes must present the exact same certificate identity as the primary lane. |
-| **Data Integrity & Resume** | Every chunk is verified with SHA-256 before acknowledgement. On resume, DROP re-verifies on-disk `.drop.part` bytes against stored chunk digests—deleted, truncated, or tampered partial files are never silently trusted. |
-| **Atomic File Publication** | Incoming files stream to isolated `.drop.part` files and are synced and atomically published to their final name only after 100% chunk verification. Filename collisions preserve existing files (`file (1).ext`), and symlink/path-traversal escapes are blocked. |
-| **BLE Discovery Privacy** | BLE advertising and GATT discovery never broadcast or expose hotspot passwords to unauthenticated clients. |
-| **Scoped USB-C Cleanup** | USB-C bridge uses `adb -s <serial>` and removes only DROP's own port mappings—never `adb --remove-all`. |
+| Transport | Mutual-auth TLS 1.3 using ephemeral per-session X.509 certificates (TLS 1.2 fallback only on older runtimes). |
+| Peer identity | 6-digit Short Authentication String (SAS) confirmation and SHA-256 certificate fingerprint pinning. Helper lanes must present the exact same certificate fingerprint as Lane 0. Unknown peers, including `127.0.0.1`, never skip approval unless Auto-Accept is explicitly turned on. |
+| Integrity & resume | Every 2 MiB chunk is hashed with SHA-256 before acknowledgement. Interrupted transfers re-verify existing `.drop.part` bytes against stored digests and re-fetch only missing or corrupted chunks. |
+| Safe file storage | Incoming files write to temporary `.drop.part` targets (or pending `MediaStore.Downloads` entries on Android 10+) and publish atomically only after 100% verification. Path traversal, symlinks, and illegal filenames are blocked. |
+| WebDrop browser mode | Local-network HTTP session protected by a per-session token, a rate-limited 6-digit PIN (5 tries, 30s lockout), strict `Host` header validation, and `HttpOnly` session cookies. Use WebDrop on trusted local networks or your own phone hotspot. |
+
+### Privacy
+
+Every build executes `./gradlew verifyHygiene` to block analytics, crash reporting, advertising SDKs, and Google Play Services from entering the dependency graph.
+
+Android builds ship in two flavors:
+- `play` flavor: zero restricted Play Store permissions (`REQUEST_INSTALL_PACKAGES` and `QUERY_ALL_PACKAGES` are excluded).
+- `direct` flavor: enables in-app APK installation and split-APK (`.apks`) bundling for GitHub and direct installs.
 
 ---
 
-## Privacy-First by Construction
+## Install
 
-Every build runs `./gradlew verifyHygiene`, which enforces at compile time:
-- Zero analytics, telemetry, crash-reporting, advertising, or Google Play Services dependencies.
-- Zero Android framework dependencies in `:core-protocol`, `:core-transport`, and `:core-engine`.
-- `minSdk >= 26` and release R8 code & resource shrinking enabled.
+Grab the latest builds from [GitHub Releases](https://github.com/Ansi-A/DROP/releases):
 
----
-
-## Architecture
-
-```text
-Discovery (Wi-Fi Direct / Hotspot / LAN / BLE / QR / USB-C ADB)
-   └─▶ Mutual-Auth TLS 1.3 Handshake & Certificate Validity Check
-        └─▶ Peer Identity Pinning (SHA-256 Fingerprint + 6-Digit SAS Approval)
-             └─▶ Manifest Exchange & Resume Bitmap + On-Disk Digest Verification
-                  └─▶ Multi-Lane Work-Stealing Chunk Transfer (SHA-256 per Chunk)
-                       └─▶ fsync & Atomic .drop.part → Final Destination Commit
-```
-
-### Gradle Modules
-
-| Module | Responsibility |
-|---|---|
-| `:core-protocol` | Pure Kotlin/JVM binary wire framing, manifest negotiation, chunk offsets, SHA-256 hashing, and resume bitmap codec. |
-| `:core-transport` | Pure Kotlin/JVM TCP + mutual-auth TLS 1.3 transport, ephemeral X.509 identity generator, and SAS derivation. |
-| `:core-engine` | Shared multi-lane transfer coordinator, `PeerTrustPolicy`, bounded buffer pool, verified resume store, safe file handles, error translator, and QR encoder. |
-| `:discovery-local` | Android Wi-Fi Direct, Local-Only Hotspot, sanitized BLE auto-discovery, LAN NSD, and link telemetry. |
-| `:app` | Monochrome Jetpack Compose + MVVM Android app, Foreground Service, `MediaStore` / SAF storage, and top-right **PC** transfer flow. |
-| `:desktop` | Pure-JVM monochrome Desktop app (Windows / Linux / macOS) with QR receive, drag-and-drop send, and 1-click USB-C Cable Turbo. |
-
----
-
-## Installation
-
-Download the latest installers from the **[GitHub Releases](https://github.com/Ansi-A/DROP/releases)** page:
-
-- **Android:** Install `DROP-android-release.apk` (Android 8.0 / API 26 or newer).
-- **Windows:** Run the `.exe` installer (bundles its own runtime—no separate Java install needed).
+- **Android (8.0 / API 26+):** install `DROP-android-release.apk`.
 - **Linux (Debian / Ubuntu / Pop!_OS):**
   ```bash
   sudo apt install ./drop_*.deb
   ```
-- **macOS:** Open the `.dmg` image and drag **DROP** to Applications.
-- **Portable (Any OS with Java 17+):**
+- **Windows:** run the `.exe` installer (bundled JVM, no separate Java install required).
+- **macOS:** open the `.dmg` and move DROP to Applications.
+- **Portable Desktop (any OS with Java 17+):**
   ```bash
   java -jar DROP-desktop-portable.jar
   ```
 
-### Tips for Maximum Transfer Speed
-1. **USB-C Cable (Fastest, Works Offline / Airplane Mode):** Connect your phone via USB-C with USB Debugging enabled, open the **USB-C CABLE** tab on Desktop, and click **Connect**.
-2. **Phone Hotspot (Fastest Wireless):** Turn on your phone's Mobile Hotspot (set band to **5 GHz** if available) and connect the other device directly to it—avoiding slow shared Wi-Fi routers.
+### Getting Maximum Speed
+
+1. For the fastest phone-to-PC transfers, turn on your phone's **5 GHz Mobile Hotspot**, connect your PC to it, plug in a **USB-C cable** with USB Debugging enabled, and use **Extreme Turbo**.
+2. On campus or public Wi-Fi routers that throttle peer-to-peer traffic, use **USB-C Cable Turbo** or your phone's **Mobile Hotspot** directly.
 
 ---
 
-## Building & Testing from Source
+## Build from Source
 
-### Prerequisites
-- **JDK 17** (Temurin / OpenJDK 17)
-- **Android SDK** (compileSdk 35) for building `:app`
+Requirements: JDK 17 (OpenJDK / Temurin) and Android SDK (compileSdk 35) for Android builds.
 
-### Commands
 ```bash
-# 1. Verify zero-bloat hygiene & run all unit/integration tests across all 6 modules
+# Run hygiene checks and automated tests
 ./gradlew verifyHygiene test
 
-# 2. Launch DROP Desktop directly from source
-./gradlew :desktop:run
+# Build Android debug APKs (direct and play flavors)
+./gradlew :app:assembleDirectDebug :app:assemblePlayDebug
 
-# 3. Build portable Desktop JAR (desktop/build/libs/DROP-desktop.jar)
+# Build portable Desktop JAR (desktop/build/libs/DROP-desktop.jar)
 ./gradlew :desktop:fatJar
-
-# 4. Build Android Debug APK (app/build/outputs/apk/debug/app-debug.apk)
-./gradlew :app:assembleDebug
-
-# 5. Build Linux .deb package locally
-./desktop/packaging/build-linux-deb.sh
+java -jar desktop/build/libs/DROP-desktop.jar
 ```
-
----
-
-## Automated Cross-Platform Releases
-
-Pushing a version tag (e.g., `v2.0.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which:
-1. Runs `./gradlew verifyHygiene test`.
-2. Builds the signed Android release APK and verifies it via [`scripts/verify-release-apk.sh`](scripts/verify-release-apk.sh) using Android SDK `apksigner verify --verbose --print-certs` (rejecting unsigned, tampered, or debug-signed APKs).
-3. Builds `DROP-desktop-portable.jar` and native `.exe` (Windows), `.deb` (Linux), and `.dmg` (macOS) installers via `jpackage`.
-4. Publishes all artifacts to GitHub Releases.
-
-> **Note for Maintainers:** Tagged production releases (`v*`) require the following GitHub Actions repository secrets to sign the Android release APK: `DROP_KEYSTORE_BASE64`, `DROP_KEYSTORE_PASSWORD`, `DROP_KEY_ALIAS`, and `DROP_KEY_PASSWORD`.
 
 ---
 
 ## License
 
-Open source — see repository license terms for details.
+DROP is open-source software licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](LICENSE) for the full text.
+
+The current open-source codebase remains free under GPL-3.0. Any future separate Pro extensions or commercial licensing inquiries remain the sole copyright of the author.

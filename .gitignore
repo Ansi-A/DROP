@@ -22,3 +22,6 @@
 *.exe
 *.msi
 *.dmg
+blueprint.md
+*.audit.md
+
