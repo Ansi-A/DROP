@@ -440,13 +440,21 @@ private fun PrivacyAndAboutDialog(onDismiss: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(DropIcons.Shield, contentDescription = null, modifier = Modifier.size(22.dp))
-                        Text(
-                            text = "PRIVACY & ABOUT",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 1.5.sp,
-                        )
+                        Icon(DropIcons.Info, contentDescription = null, modifier = Modifier.size(22.dp))
+                        Column {
+                            Text(
+                                text = "ABOUT DROP",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 1.5.sp,
+                            )
+                            Text(
+                                text = "v${dev.drop.app.BuildConfig.VERSION_NAME} · GNU GPLv3",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     IconButton(onClick = onDismiss) {
                         Icon(DropIcons.Close, contentDescription = "Close", modifier = Modifier.size(20.dp))
@@ -456,29 +464,27 @@ private fun PrivacyAndAboutDialog(onDismiss: () -> Unit) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("ZERO TRACKING · 100% OFFLINE", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text("DIRECT OFFLINE TRANSFERS", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "DROP has zero analytics, zero ads, zero cloud servers, zero accounts, and zero Google Play Services. Your files travel directly between your devices and never touch the internet.",
+                        text = "Sends files, folders, and installed apps directly between Android, Windows, Linux, macOS, and any browser over Wi-Fi Direct, Mobile Hotspot, LAN, USB-C cable, or Extreme Turbo dual-pipe bonding.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("HOW IT WORKS", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text("TRANSPORT & VERIFICATION", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "1. Receiver opens a private 5 GHz Wi-Fi Direct / offline hotspot link and shares a one-time QR + BLE invite.\n" +
-                            "2. Sender joins automatically and opens up to 6 parallel TLS 1.3 encrypted lanes.\n" +
-                            "3. Every 2 MiB chunk is verified with SHA-256 before saving. If a link drops, transfers resume right where they stopped.",
+                        text = "Native transfers use up to 4 parallel TLS 1.3 streams with 6-digit SAS pairing and per-chunk SHA-256 verification. Interrupted transfers resume from the last verified chunk.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("OPEN SOURCE & LIGHTWEIGHT", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text("STORAGE & SOURCE", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Built natively in Kotlin & Jetpack Compose (~1.2 MB release APK). Open-source, transparent, and designed to stay fast and private forever.",
+                        text = "Received files are saved to Downloads/DROP. No accounts, cloud relays, or analytics. Source code: github.com/Ansi-A/DROP",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -489,7 +495,7 @@ private fun PrivacyAndAboutDialog(onDismiss: () -> Unit) {
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("GOT IT", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                    Text("CLOSE", fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                 }
             }
         }
