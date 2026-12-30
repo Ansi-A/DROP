@@ -635,66 +635,70 @@ private fun HomeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
+                .padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
                     imageVector = DropIcons.DropLogo,
                     contentDescription = "DROP Logo",
                     tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(54.dp),
+                    modifier = Modifier.size(44.dp),
                 )
                 Column {
                     Text(
                         text = "DROP",
-                        fontSize = 42.sp,
+                        fontSize = 34.sp,
                         fontWeight = FontWeight.Black,
-                        letterSpacing = 7.sp,
+                        letterSpacing = 5.sp,
+                        maxLines = 1,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "OFFLINE · DIRECT · OPEN SOURCE",
+                        text = "OFFLINE · DIRECT · GPLv3",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
-                        letterSpacing = 1.6.sp,
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
-            // Top-right compact PC transfer chip + Privacy/About pill
+            // Top-right compact PC transfer chip + About (i) button — guaranteed visible on all widths
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Surface(
                     onClick = onOpenPcTransfer,
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.height(40.dp),
+                    modifier = Modifier.height(38.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
                             imageVector = DropIcons.Laptop,
                             contentDescription = "Send or Receive with PC",
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                         Text(
                             text = "PC",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp,
+                            letterSpacing = 0.8.sp,
                         )
                     }
                 }
@@ -704,14 +708,14 @@ private fun HomeScreen(
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     shape = CircleShape,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(38.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = DropIcons.Info,
-                            contentDescription = "Privacy & About DROP",
+                            contentDescription = "About DROP",
                             tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
