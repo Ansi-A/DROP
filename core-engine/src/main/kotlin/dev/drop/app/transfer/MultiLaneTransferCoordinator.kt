@@ -419,7 +419,11 @@ class MultiLaneTransferCoordinator(
     ) {
         val inFlight = ConcurrentHashMap<Long, ChunkTask>()
         val sentAtNs = ConcurrentHashMap<Long, Long>()
-        val windowSize = config.pipelineWindowChunks.coerceAtLeast(1)
+        val windowSize = if (isDualBonded && laneMedium == LaneMedium.WIRELESS) {
+            config.pipelineWindowChunks.coerceIn(1, 2)
+        } else {
+            config.pipelineWindowChunks.coerceAtLeast(1)
+        }
         val permits = Semaphore(windowSize)
         val laneFailed = AtomicBoolean(false)
         val laneWriterDone = AtomicBoolean(false)
@@ -460,6 +464,8 @@ class MultiLaneTransferCoordinator(
 
                                         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                                         val sentThisSession = (nowBytes - resumedBytes).coerceAtLeast(0L)
+                                        val liveDualBonded = survivingStreams.values.any { it.medium == LaneMedium.WIRED } &&
+                                            survivingStreams.values.any { it.medium == LaneMedium.WIRELESS }
                                         onProgress?.invoke(
                                             TransferProgress(
                                                 bytesTransferred = nowBytes,
@@ -474,7 +480,7 @@ class MultiLaneTransferCoordinator(
                                                 elapsedMs = elapsed,
                                                 wiredBytesPerSec = (wiredBytes.get() * 1000L) / elapsed,
                                                 wirelessBytesPerSec = (wirelessBytes.get() * 1000L) / elapsed,
-                                                isDualBonded = isDualBonded,
+                                                isDualBonded = liveDualBonded,
                                             ),
                                         )
                                     }
@@ -609,7 +615,10 @@ class MultiLaneTransferCoordinator(
                     bufferOffset = 0,
                 )
                 val outbound = onChunkFrameTransform?.invoke(baseFrame, attempt) ?: baseFrame
-                val shouldFlush = congestion.isCongested || permits.availablePermits() == 0 || workQueue.isEmpty()
+                val shouldFlush = (isDualBonded && laneMedium == LaneMedium.WIRELESS) ||
+                    congestion.isCongested ||
+                    permits.availablePermits() == 0 ||
+                    workQueue.isEmpty()
                 synchronized(laneOutLock) {
                     FrameCodec.writeFrame(laneOut, outbound, flush = shouldFlush)
                 }
@@ -842,13 +851,24 @@ class MultiLaneTransferCoordinator(
             )
 
             val bytesTransferred = AtomicLong(resumedBytes)
+            val primaryIsWiredRecv = isLoopbackRemote(primaryConnection.remoteAddress)
+            val recvWiredBytes = AtomicLong(0L)
+            val recvWirelessBytes = AtomicLong(0L)
+            val recvHasWired = AtomicBoolean(primaryIsWiredRecv)
+            val recvHasWireless = AtomicBoolean(!primaryIsWiredRecv)
             val verifiedChunks = AtomicInteger(resumeState.totalVerifiedChunks())
             val totalBytes = manifest.totalBytes
             val totalChunks = manifest.totalChunks
             val fileMap = manifest.files.associateBy { it.fileIndex }
             val expectedPrefix = "$HELPER_PREFIX${ChunkHasher.toHex(manifest.transferId)}:"
 
-            fun handleIncomingChunk(frame: DropFrame.ChunkData, out: DataOutputStream, outLock: Any, laneReceivedCount: Int): Boolean {
+            fun handleIncomingChunk(
+                frame: DropFrame.ChunkData,
+                out: DataOutputStream,
+                outLock: Any,
+                laneReceivedCount: Int,
+                isWiredLane: Boolean,
+            ): Boolean {
                 val h = frame.header
                 val entry = fileMap[h.fileIndex]
                 val bitmap = resumeState.fileBitmaps[h.fileIndex]
@@ -936,6 +956,11 @@ class MultiLaneTransferCoordinator(
 
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 val receivedThisSession = (nowBytes - resumedBytes).coerceAtLeast(0L)
+                if (isWiredLane) {
+                    recvWiredBytes.addAndGet(h.dataLength.toLong())
+                } else {
+                    recvWirelessBytes.addAndGet(h.dataLength.toLong())
+                }
                 onProgress?.invoke(
                     TransferProgress(
                         bytesTransferred = nowBytes,
@@ -948,6 +973,9 @@ class MultiLaneTransferCoordinator(
                         totalChunks = totalChunks,
                         speedBytesPerSec = (receivedThisSession * 1000L) / elapsed,
                         elapsedMs = elapsed,
+                        wiredBytesPerSec = (recvWiredBytes.get() * 1000L) / elapsed,
+                        wirelessBytesPerSec = (recvWirelessBytes.get() * 1000L) / elapsed,
+                        isDualBonded = recvHasWired.get() && recvHasWireless.get(),
                     ),
                 )
                 return true
@@ -1043,6 +1071,8 @@ class MultiLaneTransferCoordinator(
                                             if (!hHello.deviceName.startsWith(expectedPrefix)) return@use
                                             FrameCodec.writeFrame(hOut, DropFrame.Hello(deviceName = HELPER_ACK_NAME, capabilities = localCaps))
 
+                                            val helperIsWired = isLoopbackRemote(conn.remoteAddress)
+                                            if (helperIsWired) recvHasWired.set(true) else recvHasWireless.set(true)
                                             val hBuf = ByteArray(config.chunkSizeBytes)
                                             val hLock = Any()
                                             var laneCount = 0
@@ -1051,7 +1081,7 @@ class MultiLaneTransferCoordinator(
                                                 when (f) {
                                                     is DropFrame.ChunkData -> {
                                                         laneCount++
-                                                        handleIncomingChunk(f, hOut, hLock, laneCount)
+                                                        handleIncomingChunk(f, hOut, hLock, laneCount, helperIsWired)
                                                     }
                                                     is DropFrame.TransferComplete -> {
                                                         // Promoted helper lane completing transfer after Lane 0 (e.g. USB) dropped!
@@ -1124,7 +1154,7 @@ class MultiLaneTransferCoordinator(
                 when (frame) {
                     is DropFrame.ChunkData -> {
                         primaryLaneCount++
-                        handleIncomingChunk(frame, output0, output0Lock, primaryLaneCount)
+                        handleIncomingChunk(frame, output0, output0Lock, primaryLaneCount, primaryIsWiredRecv)
                     }
 
                     is DropFrame.TransferComplete -> {
@@ -1222,6 +1252,15 @@ class MultiLaneTransferCoordinator(
 
     private fun chunkKey(fileIndex: Int, chunkIndex: Int): Long =
         (fileIndex.toLong() shl 32) or (chunkIndex.toLong() and 0xFFFFFFFFL)
+
+    private fun isLoopbackRemote(remoteAddress: String): Boolean {
+        val host = remoteAddress
+            .substringBeforeLast(':')
+            .trimStart('/')
+            .removePrefix("[")
+            .removeSuffix("]")
+        return host == "127.0.0.1" || host == "::1" || host == "0:0:0:0:0:0:0:1" || host.equals("localhost", ignoreCase = true)
+    }
 
     companion object {
         private const val HELPER_PREFIX = "LANE:"

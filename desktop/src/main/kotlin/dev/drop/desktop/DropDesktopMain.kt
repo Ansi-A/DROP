@@ -577,7 +577,27 @@ private class DropDesktopFrame : JFrame("DROP") {
             Thread({
                 val devices = UsbCBridge.detectConnectedDevices()
                 if (devices.isNotEmpty()) {
-                    val usbDev = devices.first()
+                    val usbDev = if (devices.size == 1) {
+                        devices[0]
+                    } else {
+                        var chosenIndex = -1
+                        SwingUtilities.invokeAndWait {
+                            val choices = devices.map { "${it.model} (${it.serial})" }.toTypedArray()
+                            val picked = JOptionPane.showInputDialog(
+                                this@DropDesktopFrame,
+                                "Multiple Android devices detected. Select the device for Extreme Turbo:",
+                                "Select USB-C Device",
+                                JOptionPane.PLAIN_MESSAGE,
+                                null,
+                                choices,
+                                choices.first(),
+                            ) as? String
+                            if (picked != null) {
+                                chosenIndex = choices.indexOf(picked)
+                            }
+                        }
+                        devices.getOrNull(chosenIndex) ?: return@Thread
+                    }
                     val (ok1, _) = UsbCBridge.enableForwardPcToPhone(serial = usbDev.serial)
                     val (ok2, _) = UsbCBridge.enableReversePhoneToPc(serial = usbDev.serial)
                     if (ok1 && ok2) {
@@ -1704,6 +1724,16 @@ private class DropDesktopFrame : JFrame("DROP") {
                         "${DesktopTransferController.formatBytes(prog.bytesTransferred)} / " +
                             "${DesktopTransferController.formatBytes(prog.totalBytes)}  ·  $pct%  ·  " +
                             "SHA-256 ${prog.verifiedChunks}/${prog.totalChunks}"
+                    if (prog.isDualBonded) {
+                        progressLinkBadge.text =
+                            "EXTREME TURBO · USB ${DesktopTransferController.formatSpeed(prog.wiredBytesPerSec)} + Wi-Fi ${DesktopTransferController.formatSpeed(prog.wirelessBytesPerSec)}"
+                    } else if (controller.extremeTurboEnabled) {
+                        progressLinkBadge.text = if (prog.wiredBytesPerSec > 0L) {
+                            "USB-C CONNECTED · Wi-Fi / Hotspot NOT bonded"
+                        } else {
+                            "WI-FI / HOTSPOT CONNECTED · USB-C NOT connected"
+                        }
+                    }
                 }
             },
             onCompleted = { res ->

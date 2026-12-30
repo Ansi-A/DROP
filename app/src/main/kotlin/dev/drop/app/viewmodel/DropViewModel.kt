@@ -1309,6 +1309,52 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                     // Zero-deadlock dual-pipe bonding: receiver piggybacks its live Wi-Fi/Hotspot IP
                     // right inside the primary Hello reply (no extra socket before Lane 0!).
                     val bondUsbFromWifi = _uiState.value.extremeTurboEnabled && !primaryIsUsb && isUsbCableConnected()
+                    val helperOpener: (Int) -> Pair<dev.drop.transport.TransportConnection, MultiLaneTransferCoordinator.LaneMedium> = { laneId ->
+                        val liveWifiHost = pairedPcWirelessHost
+                        val liveWifiPort = pairedPcWirelessPort
+                        val bondWifiFromUsb = _uiState.value.extremeTurboEnabled && primaryIsUsb && !liveWifiHost.isNullOrBlank()
+                        if (bondWifiFromUsb && laneId >= 2 && liveWifiHost != null) {
+                            // Extreme Turbo (USB primary): Lanes 0-1 over USB-C, Lanes 2-3 over live Wi-Fi/Hotspot
+                            runCatching {
+                                transport.connect(
+                                    host = liveWifiHost,
+                                    port = liveWifiPort,
+                                    connectTimeoutMs = 2_000,
+                                    baseSocketFactory = socketFactory,
+                                ) to MultiLaneTransferCoordinator.LaneMedium.WIRELESS
+                            }.getOrElse {
+                                transport.connect(
+                                    host = targetHost,
+                                    port = peer.port,
+                                    connectTimeoutMs = 4_000,
+                                    baseSocketFactory = socketFactory,
+                                ) to primaryMed
+                            }
+                        } else if (bondUsbFromWifi && laneId >= 2) {
+                            // Extreme Turbo (Wi-Fi primary): Lanes 0-1 over Wi-Fi, Lanes 2-3 over USB-C
+                            runCatching {
+                                transport.connect(
+                                    host = "127.0.0.1",
+                                    port = 44590,
+                                    connectTimeoutMs = 2_000,
+                                ) to MultiLaneTransferCoordinator.LaneMedium.WIRED
+                            }.getOrElse {
+                                transport.connect(
+                                    host = targetHost,
+                                    port = peer.port,
+                                    connectTimeoutMs = 4_000,
+                                    baseSocketFactory = socketFactory,
+                                ) to primaryMed
+                            }
+                        } else {
+                            transport.connect(
+                                host = targetHost,
+                                port = peer.port,
+                                connectTimeoutMs = 4_000,
+                                baseSocketFactory = socketFactory,
+                            ) to primaryMed
+                        }
+                    }
                     val result = try {
                         var attemptRes = multiLane.sendFiles(
                             primaryConnection = activeConn,
@@ -1319,52 +1365,7 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                 pairedPcWirelessHost = secHost
                                 pairedPcWirelessPort = secPort
                             },
-                            openHelperConnectionForLane = { laneId ->
-                                val liveWifiHost = pairedPcWirelessHost
-                                val liveWifiPort = pairedPcWirelessPort
-                                val bondWifiFromUsb = _uiState.value.extremeTurboEnabled && primaryIsUsb && !liveWifiHost.isNullOrBlank()
-                                if (bondWifiFromUsb && laneId >= 2 && liveWifiHost != null) {
-                                    // Extreme Turbo (USB primary): Lanes 0-1 over USB-C, Lanes 2-3 over live Wi-Fi/Hotspot
-                                    runCatching {
-                                        transport.connect(
-                                            host = liveWifiHost,
-                                            port = liveWifiPort,
-                                            connectTimeoutMs = 2_000,
-                                            baseSocketFactory = socketFactory,
-                                        ) to MultiLaneTransferCoordinator.LaneMedium.WIRELESS
-                                    }.getOrElse {
-                                        transport.connect(
-                                            host = targetHost,
-                                            port = peer.port,
-                                            connectTimeoutMs = 4_000,
-                                            baseSocketFactory = socketFactory,
-                                        ) to primaryMed
-                                    }
-                                } else if (bondUsbFromWifi && laneId >= 2) {
-                                    // Extreme Turbo (Wi-Fi primary): Lanes 0-1 over Wi-Fi, Lanes 2-3 over USB-C
-                                    runCatching {
-                                        transport.connect(
-                                            host = "127.0.0.1",
-                                            port = 44590,
-                                            connectTimeoutMs = 2_000,
-                                        ) to MultiLaneTransferCoordinator.LaneMedium.WIRED
-                                    }.getOrElse {
-                                        transport.connect(
-                                            host = targetHost,
-                                            port = peer.port,
-                                            connectTimeoutMs = 4_000,
-                                            baseSocketFactory = socketFactory,
-                                        ) to primaryMed
-                                    }
-                                } else {
-                                    transport.connect(
-                                        host = targetHost,
-                                        port = peer.port,
-                                        connectTimeoutMs = 4_000,
-                                        baseSocketFactory = socketFactory,
-                                    ) to primaryMed
-                                }
-                            },
+                            openHelperConnectionForLane = helperOpener,
                             cancelFlag = cancelFlag,
                             onLanesActivated = { lanes ->
                                 val telemetry = LinkTelemetryInspector.inspect(
@@ -1408,14 +1409,12 @@ class DropViewModel(application: Application) : AndroidViewModel(application) {
                                         primaryConnection = retryConn,
                                         localDeviceName = deviceName,
                                         files = preparedFiles,
-                                        openHelperConnection = {
-                                            transport.connect(
-                                                host = targetHost,
-                                                port = peer.port,
-                                                connectTimeoutMs = 4_000,
-                                                baseSocketFactory = socketFactory,
-                                            )
+                                        primaryMedium = primaryMed,
+                                        onPeerSecondaryEndpoint = { secHost, secPort ->
+                                            pairedPcWirelessHost = secHost
+                                            pairedPcWirelessPort = secPort
                                         },
+                                        openHelperConnectionForLane = helperOpener,
                                         cancelFlag = cancelFlag,
                                         onProgress = { prog ->
                                             val pct = (prog.fraction * 100f).toInt()
