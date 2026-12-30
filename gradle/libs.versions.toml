@@ -4,9 +4,9 @@ kotlin = "2.2.20"
 coroutines = "1.10.2"
 
 # Android SDK
-compileSdk = "35"
+compileSdk = "36"
 minSdk = "26"
-targetSdk = "35"
+targetSdk = "36"
 
 # Minimal AndroidX & Compose (zero GMS, zero analytics, zero DI/ORM bloat)
 androidxCore = "1.13.1"
