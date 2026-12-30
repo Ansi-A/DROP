@@ -83,10 +83,11 @@ class LocalMediaRepository(private val context: Context) {
 
         val result = ArrayList<ShareableItem>(byPackage.size)
         for (appInfo in byPackage.values) {
+            // Always exclude invisible background services, overlays, and stubs with no launcher icon
+            if (pm.getLaunchIntentForPackage(appInfo.packageName) == null) continue
             if (!includeSystem) {
                 val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-                val isUpdatedSystem = (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-                if (isSystem && !isUpdatedSystem) continue
+                if (isSystem) continue
             }
 
             val sourcePath = appInfo.publicSourceDir ?: appInfo.sourceDir ?: continue

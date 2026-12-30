@@ -14,10 +14,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,6 +30,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +45,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -72,6 +78,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1048,6 +1055,23 @@ private fun FileSelectionScreen(
             }
         }
 
+        val monoChipColors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+            selectedLabelColor = MaterialTheme.colorScheme.background,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.background,
+        )
+        val monoChipBorder = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = false,
+            borderColor = MaterialTheme.colorScheme.outline,
+            selectedBorderColor = MaterialTheme.colorScheme.onBackground,
+            borderWidth = 1.dp,
+            selectedBorderWidth = 1.5.dp,
+        )
+
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -1062,13 +1086,28 @@ private fun FileSelectionScreen(
                     ShareCategory.AUDIO -> DropIcons.Audio
                     ShareCategory.FILES -> DropIcons.FileDoc
                 }
+                val isSelected = activeCategory == category
                 FilterChip(
-                    selected = activeCategory == category,
+                    selected = isSelected,
                     onClick = { onSelectCategory(category) },
+                    colors = monoChipColors,
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = isSelected,
+                        borderColor = MaterialTheme.colorScheme.outline,
+                        selectedBorderColor = MaterialTheme.colorScheme.onBackground,
+                        borderWidth = 1.dp,
+                        selectedBorderWidth = 1.5.dp,
+                    ),
                     leadingIcon = {
                         Icon(catIcon, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text(category.label) },
+                    label = {
+                        Text(
+                            category.label,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    },
                 )
             }
         }
@@ -1105,7 +1144,21 @@ private fun FileSelectionScreen(
                 FilterChip(
                     selected = state.includeSystemApps,
                     onClick = onToggleSystemApps,
-                    label = { Text("System Apps") },
+                    colors = monoChipColors,
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = state.includeSystemApps,
+                        borderColor = MaterialTheme.colorScheme.outline,
+                        selectedBorderColor = MaterialTheme.colorScheme.onBackground,
+                        borderWidth = 1.dp,
+                        selectedBorderWidth = 1.5.dp,
+                    ),
+                    label = {
+                        Text(
+                            "System Apps",
+                            fontWeight = if (state.includeSystemApps) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    },
                 )
                 TextButton(onClick = onRefreshCategory) {
                     Icon(DropIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1235,6 +1288,25 @@ private fun FileSelectionScreen(
                 }
             }
 
+            activeCategory == ShareCategory.APPS -> {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(4),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    gridItems(filteredItems, key = { it.id }) { item ->
+                        ShareableAppGridTile(
+                            item = item,
+                            selected = item.id in state.selectedItemIds,
+                            onLoadAppIcon = onLoadAppIcon,
+                            onClick = { onToggleItem(item) },
+                        )
+                    }
+                }
+            }
+
             else -> {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
@@ -1249,6 +1321,28 @@ private fun FileSelectionScreen(
                             onClick = { onToggleItem(item) },
                         )
                     }
+                }
+            }
+        }
+
+        val selectedApps = remember(rawItems, state.selectedItemIds, activeCategory) {
+            if (activeCategory == ShareCategory.APPS) {
+                rawItems.filter { it.id in state.selectedItemIds }
+            } else emptyList()
+        }
+        if (selectedApps.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+            ) {
+                items(selectedApps, key = { "sel_${it.id}" }) { selItem ->
+                    SelectedAppChipCircle(
+                        item = selItem,
+                        onLoadAppIcon = onLoadAppIcon,
+                        onRemove = { onToggleItem(selItem) },
+                    )
                 }
             }
         }
@@ -1284,6 +1378,160 @@ private fun FileSelectionScreen(
                 else "SEND (${state.selectedFiles.size})",
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.5.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShareableAppGridTile(
+    item: ShareableItem,
+    selected: Boolean,
+    onLoadAppIcon: (String) -> Bitmap?,
+    onClick: () -> Unit,
+) {
+    val iconBmp by produceState<Bitmap?>(initialValue = null, key1 = item.id) {
+        value = withContext(Dispatchers.IO) {
+            item.packageName?.let(onLoadAppIcon)
+        }
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(62.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.outline,
+                        shape = CircleShape,
+                    ),
+            ) {
+                val bmp = iconBmp
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape),
+                    )
+                } else {
+                    Icon(
+                        DropIcons.Apps,
+                        contentDescription = item.title,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+            if (selected) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onBackground)
+                        .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                ) {
+                    Text(
+                        text = "✓",
+                        color = MaterialTheme.colorScheme.background,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = Formatters.formatBytes(item.sizeBytes),
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun SelectedAppChipCircle(
+    item: ShareableItem,
+    onLoadAppIcon: (String) -> Bitmap?,
+    onRemove: () -> Unit,
+) {
+    val iconBmp by produceState<Bitmap?>(initialValue = null, key1 = item.id) {
+        value = withContext(Dispatchers.IO) {
+            item.packageName?.let(onLoadAppIcon)
+        }
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(40.dp)
+            .clickable(onClick = onRemove),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.onBackground, CircleShape),
+        ) {
+            val bmp = iconBmp
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Remove ${item.title}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape),
+                )
+            } else {
+                Icon(DropIcons.Apps, contentDescription = "Remove ${item.title}", modifier = Modifier.size(16.dp))
+            }
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(15.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.onBackground),
+        ) {
+            Text(
+                text = "×",
+                color = MaterialTheme.colorScheme.background,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
             )
         }
     }
