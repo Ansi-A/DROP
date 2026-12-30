@@ -984,8 +984,15 @@ class MultiLaneTransferCoordinator(
             fun commitAllAndFinish(ackOut: DataOutputStream, ackLock: Any, waitForHelpers: Boolean): TransferResult {
                 transferDone.set(true)
                 if (waitForHelpers) {
+                    val alreadyDone = synchronized(resumeLock) { resumeState.isTransferComplete() }
+                    if (alreadyDone) {
+                        // All chunks are already verified on disk: unblock idle helper readers immediately
+                        // instead of waiting up to 5s per helper lane!
+                        synchronized(helperConnections) { helperConnections.toList() }.forEach { runCatching { it.close() } }
+                    }
                     val snapshot = synchronized(helperThreads) { helperThreads.toList() }
-                    snapshot.forEach { runCatching { if (it !== Thread.currentThread()) it.join(5_000) } }
+                    val joinTimeoutMs = if (alreadyDone) 500L else 5_000L
+                    snapshot.forEach { runCatching { if (it !== Thread.currentThread()) it.join(joinTimeoutMs) } }
                 }
                 val complete = synchronized(resumeLock) { resumeState.isTransferComplete() }
                 if (!complete) {
